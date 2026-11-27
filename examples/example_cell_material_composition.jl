@@ -41,6 +41,12 @@ const CATHODE_FORMULA_TEXT = Dict("NMC811" => "Li0.833Ni0.80Mn0.08Co0.08Al0.04O2
 # Graphite mass fraction of the anode active material: Chen et al. (2020) report
 # 90 wt% graphite and 10 wt% SiOx; Xu et al. (2015) use graphite only.
 const GRAPHITE_FRACTION = Dict("NMC811" => 0.90, "LFP" => 1.0)
+
+# Binder + conductive additive mass fraction of the coatings, when the parameter set lumps
+# them into the active material (mass fraction 1.0). Chen et al. (2020) state that "the actual
+# electrode is likely to contain up to 3%–4% binder and conductive additive" (and elsewhere
+# "typically between 2%–5%"), without naming an electrode; we take 3.5 wt% for both coatings.
+const PAPER_BINDER_ADDITIVE_FRACTION = Dict("NMC811" => 0.035)
 const LIPF6 = Dict("Li" => 1.0, "P" => 1.0, "F" => 6.0)
 
 molar_mass(formula) = sum(n * M[el] for (el, n) in formula)
@@ -71,10 +77,11 @@ function cell_breakdown(set_name, cathode; double_sided_foils = true)
     m_el = compute_electrolyte_mass(p)
 
     ## Split the coatings into active material, conductive additive and binder (BattMo mass fractions)
-    m_cam = m_pe_coat * pe["ActiveMaterial"]["MassFraction"]
-    m_aam = m_ne_coat * ne["ActiveMaterial"]["MassFraction"]
-    m_add = m_pe_coat * (pe["ConductiveAdditive"]["MassFraction"] + pe["Binder"]["MassFraction"]) +
-        m_ne_coat * (ne["ConductiveAdditive"]["MassFraction"] + ne["Binder"]["MassFraction"])
+    ## or, where the set lumps them into the active material, the fraction reported in the paper.
+    am_fraction(e) = e["ActiveMaterial"]["MassFraction"] * (1 - get(PAPER_BINDER_ADDITIVE_FRACTION, cathode, 0.0))
+    m_cam = m_pe_coat * am_fraction(pe)
+    m_aam = m_ne_coat * am_fraction(ne)
+    m_add = (m_pe_coat - m_cam) + (m_ne_coat - m_aam)
 
     ## Tabs: only the pouch parameter set defines tab geometry (one Al and one Cu tab, cut
     ## from the foils, per double-sided layer, i.e. per two repeat units).
@@ -97,6 +104,10 @@ function cell_breakdown(set_name, cathode; double_sided_foils = true)
         "Binders, conductive additive and tabs" => m_add + m_tabs,
     ]
     total = sum(last, components)
+    subrows = [
+        "   of which binders and conductive additive" => m_add,
+        "   of which tabs (not counted where no tab geometry is given)" => m_tabs,
+    ]
 
     ## Elements
     f = CATHODE_FORMULA[cathode]
@@ -142,7 +153,7 @@ function cell_breakdown(set_name, cathode; double_sided_foils = true)
         "tab" => haskey(cell, "TabLength") ? (cell["TabLength"], cell["TabWidth"]) : nothing,
         "cam_al" => cam_el("Al"),
     )
-    return (; components, elements, total, raw, info)
+    return (; components, subrows, elements, total, raw, info)
 end
 
 cells = [
@@ -185,6 +196,13 @@ XLSX.openxlsx(output_file, mode = "w") do xf
         end
         row += 1
     end
+    for (i, (k, _)) in enumerate(cells[1][2].subrows)
+        s[row, 1] = k
+        for (j, (_, r)) in enumerate(cells)
+            s[row, 1 + j] = pct(r.subrows[i][2], r.total)
+        end
+        row += 1
+    end
     s[row, 1] = "Total"
     for (j, (_, r)) in enumerate(cells)
         s[row, 1 + j] = pct(r.total, r.total)
@@ -208,7 +226,7 @@ XLSX.openxlsx(output_file, mode = "w") do xf
     notes = [
         "Notes",
         "1. Cell internals = electrode coatings + Cu/Al foils + separator + electrolyte. Can/pouch, header, mandrel and external tabs are not in BattMo's mass model and are excluded. Check: Chen et al. (2020) weighed the LG M50 at 57 g without can; BattMo gives $(round(1000 * cells[1][2].total, digits = 1)) g.",
-        "2. NMC811 (Chen 2020): active-material mass fraction is 1.0 in the paper and parameter set (binder and conductive additive, estimated at up to 3-4 wt% in the paper, are lumped into the active material), so 'Binders, conductive additive' is 0 and the active material shares include them. The anode is 90/10 wt% graphite/SiOx; only the graphite part is counted under 'Graphite'.",
+        "2. NMC811 (Chen 2020): the paper and the BattMo parameter set assume 100 % active material, but the paper states that the electrodes are 'likely to contain up to 3%-4% binder and conductive additive' (elsewhere 'typically between 2%-5%'), without naming an electrode. We use $(round(100 * PAPER_BINDER_ADDITIVE_FRACTION["NMC811"], digits = 1)) wt% of both coatings; the paper names carbon fibres as the cathode conductive additive and suggests a water-based binder (e.g. CMC-SBR) in the anode. The anode is 90/10 wt% graphite/SiOx; only the graphite part is counted under 'Graphite'. Tabs are 0 because neither the parameter set nor the paper gives tab dimensions or masses.",
         "3. LFP (Xu 2015): coating volume fractions from Xu 2015 Table 2 (active material 0.435 / 0.56, electrolyte 0.28 / 0.30 for cathode / anode). The paper gives no mass fractions; the remaining solid volume is split between carbon and binder by assumption, giving $(fmt_fracs(lfp["pe_fracs"])) wt% LFP/carbon/binder (cathode) and $(fmt_fracs(lfp["ne_fracs"])) wt% graphite/carbon/binder (anode). The resulting inactive content is high compared to typical commercial electrodes." * tab_text,
         "4. BattMo parameterises each coating as a single-sided layer on its own foil. Both cells use double-side coated foils (confirmed for the LG M50 by Chen 2020), so foil masses are halved per repeat unit (see sheet 'BattMo component masses' for the uncorrected values).",
         "5. Elements: cathode active material as $(CATHODE_FORMULA_TEXT["NMC811"]) (Chen 2020 assumed composition) and $(CATHODE_FORMULA_TEXT["LFP"]). Aluminium includes the Al dopant in the NMC ($(pct(nmc["cam_al"], cells[1][2].total)) % of internals). Li and P include the LiPF6 salt in the electrolyte; Li stored in the anode or SEI is not counted. Remaining mass is O, F, Si, C/H/O of solvents, binders and separator.",
