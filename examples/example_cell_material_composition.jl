@@ -24,15 +24,23 @@ output_file = get(ENV, "BATTMO_COMPOSITION_XLSX", joinpath(pwd(), "cell_material
 # ## Atomic and molar masses (g/mol), IUPAC standard atomic weights (abridged)
 
 const M = Dict(
-    "Li" => 6.94, "Ni" => 58.693, "Co" => 58.933, "Mn" => 54.938,
+    "Li" => 6.94, "Ni" => 58.693, "Co" => 58.933, "Mn" => 54.938, "Al" => 26.982,
     "Fe" => 55.845, "P" => 30.974, "O" => 15.999, "F" => 18.998,
 )
 
-# Formula of each cathode active material, as manufactured (fully lithiated).
+# Formula of each cathode active material.
+# - NMC811: composition assumed by Chen et al. (2020) for the LG M50 from ICP-OES and SEM-EDS,
+#   Li0.833Ni0.80Mn0.08Co0.08Al0.04O2 (Al-doped NMC811, measured in the teardown cell).
+# - LFP: stoichiometric LiFePO4.
 const CATHODE_FORMULA = Dict(
-    "NMC811" => Dict("Li" => 1.0, "Ni" => 0.8, "Mn" => 0.1, "Co" => 0.1, "O" => 2.0),  # LiNi0.8Mn0.1Co0.1O2
-    "LFP" => Dict("Li" => 1.0, "Fe" => 1.0, "P" => 1.0, "O" => 4.0),                   # LiFePO4
+    "NMC811" => Dict("Li" => 0.833, "Ni" => 0.80, "Mn" => 0.08, "Co" => 0.08, "Al" => 0.04, "O" => 2.0),
+    "LFP" => Dict("Li" => 1.0, "Fe" => 1.0, "P" => 1.0, "O" => 4.0),
 )
+const CATHODE_FORMULA_TEXT = Dict("NMC811" => "Li0.833Ni0.80Mn0.08Co0.08Al0.04O2", "LFP" => "LiFePO4")
+
+# Graphite mass fraction of the anode active material: Chen et al. (2020) report
+# 90 wt% graphite and 10 wt% SiOx; Xu et al. (2015) use graphite only.
+const GRAPHITE_FRACTION = Dict("NMC811" => 0.90, "LFP" => 1.0)
 const LIPF6 = Dict("Li" => 1.0, "P" => 1.0, "F" => 6.0)
 
 molar_mass(formula) = sum(n * M[el] for (el, n) in formula)
@@ -103,9 +111,9 @@ function cell_breakdown(set_name, cathode; double_sided_foils = true)
         "Iron" => cam_el("Fe"),
         "Phosphorus" => cam_el("P") + m_lipf6_el("P"),
         "Lithium" => cam_el("Li") + m_lipf6_el("Li"),
-        "Graphite" => m_aam,
+        "Graphite" => GRAPHITE_FRACTION[cathode] * m_aam,
         "Copper" => m_cu + m_tab_cu,
-        "Aluminium" => m_al + m_tab_al,
+        "Aluminium" => m_al + m_tab_al + cam_el("Al"),  # foil + tab + dopant in the cathode active material
     ]
 
     raw = [
@@ -131,6 +139,8 @@ function cell_breakdown(set_name, cathode; double_sided_foils = true)
         "area" => cell["ElectrodeGeometricSurfaceArea"],
         "pe_fracs" => (pe["ActiveMaterial"]["MassFraction"], pe["ConductiveAdditive"]["MassFraction"], pe["Binder"]["MassFraction"]),
         "ne_fracs" => (ne["ActiveMaterial"]["MassFraction"], ne["ConductiveAdditive"]["MassFraction"], ne["Binder"]["MassFraction"]),
+        "tab" => haskey(cell, "TabLength") ? (cell["TabLength"], cell["TabWidth"]) : nothing,
+        "cam_al" => cam_el("Al"),
     )
     return (; components, elements, total, raw, info)
 end
@@ -192,13 +202,16 @@ XLSX.openxlsx(output_file, mode = "w") do xf
         row += 1
     end
     row += 1
+    fmt_fracs(t) = join(round.(100 .* collect(t), digits = 1), "/")
+    nmc, lfp = cells[1][2].info, cells[2][2].info
+    tab_text = isnothing(lfp["tab"]) ? "" : " 'Tabs' = foil tab extensions from the BattMo pouch geometry ($(round(1000 * lfp["tab"][1], digits = 1)) mm x $(round(1000 * lfp["tab"][2], digits = 1)) mm per double-sided layer, Xu 2015 Fig. 2)."
     notes = [
         "Notes",
-        "1. Cell internals = electrode coatings + Cu/Al foils + separator + electrolyte. Can/pouch, header, mandrel and external tabs are not in BattMo's mass model and are excluded.",
-        "2. NMC811 (Chen 2020): the parameter set gives active-material mass fraction 1.0 (binder and conductive additive lumped into the active material), so 'Binders, conductive additive' is 0 and the cathode/anode active material shares include them. The anode is graphite-SiOx and is reported as graphite.",
-        "3. LFP (Xu 2015): binder/conductive-additive fractions from the parameter set (cathode 73.5/17.2/9.3 wt% LFP/carbon/binder; anode 95/3/2 wt%). 'Tabs' = foil tab extensions from the BattMo pouch geometry (7 mm x 15 mm per layer).",
-        "4. BattMo parameterises each coating as a single-sided layer on its own foil. Commercial cells use double-side coated foils, so foil masses are halved per repeat unit (see sheet 'BattMo component masses' for the uncorrected values).",
-        "5. Elements: cathode active material as LiNi0.8Mn0.1Co0.1O2 and LiFePO4 (fully lithiated). Li and P include the LiPF6 salt in the electrolyte. 'Graphite' = anode active material only (carbon black excluded). Remaining mass is O, F, C/H/O of solvents, binders and separator.",
+        "1. Cell internals = electrode coatings + Cu/Al foils + separator + electrolyte. Can/pouch, header, mandrel and external tabs are not in BattMo's mass model and are excluded. Check: Chen et al. (2020) weighed the LG M50 at 57 g without can; BattMo gives $(round(1000 * cells[1][2].total, digits = 1)) g.",
+        "2. NMC811 (Chen 2020): active-material mass fraction is 1.0 in the paper and parameter set (binder and conductive additive, estimated at up to 3-4 wt% in the paper, are lumped into the active material), so 'Binders, conductive additive' is 0 and the active material shares include them. The anode is 90/10 wt% graphite/SiOx; only the graphite part is counted under 'Graphite'.",
+        "3. LFP (Xu 2015): coating volume fractions from Xu 2015 Table 2 (active material 0.435 / 0.56, electrolyte 0.28 / 0.30 for cathode / anode). The paper gives no mass fractions; the remaining solid volume is split between carbon and binder by assumption, giving $(fmt_fracs(lfp["pe_fracs"])) wt% LFP/carbon/binder (cathode) and $(fmt_fracs(lfp["ne_fracs"])) wt% graphite/carbon/binder (anode). The resulting inactive content is high compared to typical commercial electrodes." * tab_text,
+        "4. BattMo parameterises each coating as a single-sided layer on its own foil. Both cells use double-side coated foils (confirmed for the LG M50 by Chen 2020), so foil masses are halved per repeat unit (see sheet 'BattMo component masses' for the uncorrected values).",
+        "5. Elements: cathode active material as $(CATHODE_FORMULA_TEXT["NMC811"]) (Chen 2020 assumed composition) and $(CATHODE_FORMULA_TEXT["LFP"]). Aluminium includes the Al dopant in the NMC ($(pct(nmc["cam_al"], cells[1][2].total)) % of internals). Li and P include the LiPF6 salt in the electrolyte; Li stored in the anode or SEI is not counted. Remaining mass is O, F, Si, C/H/O of solvents, binders and separator.",
         "6. These are model-based estimates for two specific cells, not measured teardown data.",
     ]
     for n in notes
@@ -252,7 +265,8 @@ XLSX.openxlsx(output_file, mode = "w") do xf
         ("Cathode active material (BattMo)", cells[1][2].info["cathode"], cells[2][2].info["cathode"]),
         ("Anode active material (BattMo)", cells[1][2].info["anode"], cells[2][2].info["anode"]),
         ("Electrolyte (BattMo)", cells[1][2].info["electrolyte"], cells[2][2].info["electrolyte"]),
-        ("Cathode formula used", "LiNi0.8Mn0.1Co0.1O2", "LiFePO4"),
+        ("Cathode formula used", CATHODE_FORMULA_TEXT["NMC811"], CATHODE_FORMULA_TEXT["LFP"]),
+        ("Graphite share of anode active material", GRAPHITE_FRACTION["NMC811"], GRAPHITE_FRACTION["LFP"]),
         ("Cathode molar mass (g/mol)", round(molar_mass(CATHODE_FORMULA["NMC811"]), digits = 3), round(molar_mass(CATHODE_FORMULA["LFP"]), digits = 3)),
         ("LiPF6 molar mass (g/mol)", round(molar_mass(LIPF6), digits = 3), round(molar_mass(LIPF6), digits = 3)),
     ]
@@ -263,7 +277,7 @@ XLSX.openxlsx(output_file, mode = "w") do xf
     end
     r0 = length(rows) + 3
     s3[r0, 1] = "Standard atomic weights (g/mol)"
-    for (i, el) in enumerate(["Li", "Ni", "Co", "Mn", "Fe", "P", "O", "F"])
+    for (i, el) in enumerate(["Li", "Ni", "Co", "Mn", "Al", "Fe", "P", "O", "F"])
         s3[r0 + i, 1] = el
         s3[r0 + i, 2] = M[el]
     end
