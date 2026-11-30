@@ -51,6 +51,15 @@ end
 
 function get_default_solver_settings(model::LithiumIonBattery)
     settings = load_solver_settings(; from_default_set = "direct")
+    # P4D models: eliminate the particle unknowns and solve the rest iteratively, far faster than UMFPACK. The
+    # elimination needs the particle unknowns of the full diffusion model, and cell-local reaction rates
+    # (the Chayambuka rates use electrolyte averages).
+    is_p4d = model.settings["ModelFramework"] != "P2D"
+    full_diffusion = haskey(model.settings, "TransportInSolid") && model.settings["TransportInSolid"] == "FullDiffusion"
+    local_rates = !haskey(model.settings, "ButlerVolmer") || model.settings["ButlerVolmer"] != "Chayambuka"
+    if is_p4d && full_diffusion && local_rates
+        settings["LinearSolver"]["Method"] = "ParticleSchur"
+    end
     return settings
 end
 
