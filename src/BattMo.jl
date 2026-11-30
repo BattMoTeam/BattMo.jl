@@ -42,7 +42,7 @@ using Jutul.LBFGS: unit_box_bfgs
 using Polynomials: fit, coeffs, Polynomial        # Polynomial fitting & manipulation
 using LinearAlgebra: LinearAlgebra                               # Linear algebra operations
 using SparseArrays: AbstractSparseMatrixCSC, SparseMatrixCSC
-using SparseArrays: require_one_based_indexing, getcolptr, rowvals, nzrange, nonzeros        # Sparse matrix support
+using SparseArrays: require_one_based_indexing, getcolptr, rowvals, nzrange, nonzeros, nnz, sparse        # Sparse matrix support
 using StaticArrays                                # Static-sized arrays
 using Statistics                                  # Basic statistical functions
 
@@ -264,6 +264,7 @@ include("plotting/3d.jl")
 include("plotting/1d.jl")
 
 include("solver/linsolve.jl")
+include("solver/particle_schur.jl")
 
 include("grid/tensor_tools.jl")
 include("grid/remove_cells.jl")
