@@ -293,6 +293,12 @@ function battery_linsolve(model, inputparams)
         set_default_input_params!(inputparams, ["MaxSize"], 1000000)
         return Jutul.select_linear_solver(model; max_size = inputparams["MaxSize"])
 
+    elseif method == "ParticleSchur"
+
+        set_default_input_params!(inputparams, ["LinearTolerance"], 1.0e-4)
+        set_default_input_params!(inputparams, ["MaxLinearIterations"], 50)
+        return ParticleSchurSolver(; tolerance = inputparams["LinearTolerance"], max_iterations = inputparams["MaxLinearIterations"])
+
     elseif method == "Iterative"
 
         solver = :fgmres
