@@ -10,8 +10,14 @@ Jutul.pick_first_timestep(::ControlRampTimestepSelector, sim, config, dT, forces
 Jutul.pick_cut_timestep(::ControlRampTimestepSelector, sim, config, dt, dT, forces, reports, cut_count) = dt
 Jutul.valid_timestep(::ControlRampTimestepSelector, dt) = dt
 
+"""Controller of the battery simulated by `sim`, as evaluated (see `control_states`)."""
+function simulator_controller(sim)
+    state, _ = control_states(get_simulator_storage(sim), get_simulator_model(sim))
+    return state.Controller
+end
+
 function Jutul.pick_next_timestep(sel::ControlRampTimestepSelector, sim, config, dt_prev, dT, forces, reports, current_reports, step_index, new_step)
-    controller = Jutul.get_simulator_storage(sim).state.Control.Controller
+    controller = simulator_controller(sim)
     if hasfield(typeof(controller), :ramp_active) && controller.ramp_active
         remaining = controller.ramp_start_time + controller.ramp_duration - controller.time
         if remaining > 0
@@ -49,7 +55,7 @@ function Jutul.pick_next_timestep(sel::SequenceStepTimestepSelector, sim, config
 end
 
 function sequence_step_timestep(sel::SequenceStepTimestepSelector, sim, longest)
-    controller = Jutul.get_simulator_storage(sim).state.Control.Controller
+    controller = simulator_controller(sim)
     sequence_complete(sel.policy, controller) && return Inf
     remaining = remaining_step_time(sel.policy.steps[controller.step_index], controller)
     if isnothing(remaining) || remaining <= SEQUENCE_STEP_TIME_TOLERANCE
@@ -246,6 +252,14 @@ function simulation_configuration(model, input)
     # Setup simulation
     model, parameters = setup_model!(model, input, grids, couplings; global_maps)
 
+    # The parameter functions are called directly. A function loaded from a file above is newer than this
+    # call, so the configuration continues in the latest world.
+    return Base.invokelatest(finish_simulation_configuration, model, input, grids, couplings, global_maps, parameters)
+
+end
+
+function finish_simulation_configuration(model, input, grids, couplings, global_maps, parameters)
+
     # Setup initial state
     initial_state = setup_initial_state(input, model)
 
@@ -423,7 +437,10 @@ function solve(
         )
     end
 
-    return solve_simulation(
+    # The parameter functions are called directly: run in the latest world, in case some were defined
+    # after the caller of solve was compiled (functions loaded from files when the Simulation was built).
+    return Base.invokelatest(
+        solve_simulation,
         problem;
         solver_settings,
         logger,
@@ -478,6 +495,7 @@ function solve_simulation(
         expand_substates = nothing,
         validate::Bool = true,
         accept_invalid::Bool = false,
+        execution_backend = nothing,
         kwargs...,
     )
 
@@ -494,6 +512,12 @@ function solve_simulation(
     cycling_protocol = sim.cycling_protocol
     global_maps = sim.global_maps
 
+    # The keyword overrides the solver setting. A device run transfers the simulator built from the host model.
+    backend = resolve_execution_backend(something(execution_backend, get(solver_settings, "ExecutionBackend", "CPU")))
+    if !isnothing(backend)
+        check_device_support(model)
+        simulator = device_simulator(simulator, backend)
+    end
 
     # Setup solver configuration
     cfg = solver_configuration(
@@ -841,10 +865,15 @@ function solver_configuration(
         push!(timesel, SequenceStepTimestepSelector(multimodel[:Control].system.policy))
     end
 
+    on_device = on_device_backend(get_simulator_model(sim))
     if linear_solver_dict["Method"] == "UserDefined"
         linear_solver = overwritten_settings.linear_solver
     else
-        linear_solver = battery_linsolve(multimodel, linear_solver_dict)
+        linear_solver = battery_linsolve(multimodel, linear_solver_dict; on_device)
+    end
+    # The model of a device simulator holds device data: the Schur solver takes its equation scalings from the host model.
+    if on_device && linear_solver isa ParticleSchurSolver && isnothing(linear_solver.scalings)
+        linear_solver.scalings = get_scalings(multimodel, parameters)
     end
 
     cfg = simulator_config(
@@ -933,13 +962,12 @@ function solver_configuration(
 
         function post_hook(done, report, sim, dt, forces, max_iter, cfg)
 
-
-            s = get_simulator_storage(sim)
             m = get_simulator_model(sim)
+            control_state, _ = control_states(get_simulator_storage(sim), m)
 
             if multimodel[:Control].system.policy isa CyclingCVPolicy
 
-                if s.state.Control.Controller.numberOfCycles >= m[:Control].system.policy.numberOfCycles
+                if control_state.Controller.numberOfCycles >= m[:Control].system.policy.numberOfCycles
                     report[:stopnow] = true
                 else
                     report[:stopnow] = false
@@ -951,7 +979,7 @@ function solver_configuration(
 
                     if multimodel[:Control].system.policy.initialControl == "charging"
 
-                        if s.state.Control.ElectricPotential[1] >= multimodel[:Control].system.policy.upperCutoffVoltage
+                        if control_state.ElectricPotential[1] >= multimodel[:Control].system.policy.upperCutoffVoltage
                             report[:stopnow] = true
                         else
                             report[:stopnow] = false
@@ -959,7 +987,7 @@ function solver_configuration(
 
                     elseif multimodel[:Control].system.policy.initialControl == "discharging"
 
-                        if s.state.Control.ElectricPotential[1] <= multimodel[:Control].system.policy.lowerCutoffVoltage
+                        if control_state.ElectricPotential[1] <= multimodel[:Control].system.policy.lowerCutoffVoltage
                             report[:stopnow] = true
 
                         else
@@ -968,17 +996,17 @@ function solver_configuration(
                         end
                     end
                 else
-                    if s.state.Control.Controller.numberOfCycles >= multimodel[:Control].system.policy.numberOfCycles
+                    if control_state.Controller.numberOfCycles >= multimodel[:Control].system.policy.numberOfCycles
                         report[:stopnow] = true
                     else
                         report[:stopnow] = false
                     end
                 end
             elseif multimodel[:Control].system.policy isa RestPolicy
-                report[:stopnow] = s.state.Control.Controller.time >= m[:Control].system.policy.duration
+                report[:stopnow] = control_state.Controller.time >= m[:Control].system.policy.duration
 
             elseif multimodel[:Control].system.policy isa SequencePolicy
-                report[:stopnow] = sequence_complete(m[:Control].system.policy, s.state.Control.Controller)
+                report[:stopnow] = sequence_complete(m[:Control].system.policy, control_state.Controller)
             end
 
             return (done, report)
@@ -1021,23 +1049,14 @@ function get_scalings(model, parameters)
             model[elde].system.params[:activation_energy_of_diffusion] :
             0.0
 
-        temperature_dependence_model = Symbol(model[elde].system[:setting_temperature_dependence])
+        temperature_dependence = model[elde].system[:setting_temperature_dependence]
 
         refT = get_reference_temperature(model[elde].system)
         T = refT
 
         c_a = 0.5 * cmax
 
-        if isa(rate_func, Real)
-            R0 = temperature_dependent(refT, rate_func, Ea, temperature_dependence_model, refT)
-            # R0 = arrhenius(refT, rate_func, Eak)
-        elseif isa(rate_func, String) || isa(rate_func, Function)
-            R0 = temperature_dependent(refT, rate_func(c_a, T, refT, cmax), Ea, temperature_dependence_model, refT)
-        elseif isa(rate_func, Dict)
-            R0 = temperature_dependent(refT, rate_func(c_a), Ea, temperature_dependence_model, refT)
-        else
-            error("Unsupported type for reaction rate constant function: $(typeof(rate_func))")
-        end
+        R0 = temperature_dependent(refT, rate_func(c_a, T, refT, cmax), Ea, temperature_dependence, refT)
         c_e = 1000.0
         activematerial = model[elde].system
 

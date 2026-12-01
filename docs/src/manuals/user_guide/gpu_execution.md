@@ -1,0 +1,61 @@
+# GPU execution
+
+A P4D simulation can run on an NVIDIA GPU. The state, the secondary variables, the equations, the cross terms, the
+Jacobian assembly, the linear solve and the Newton update then run on the GPU. The control model (two unknowns, the
+cycling protocol and its switching logic) stays on the CPU, as do the time stepping and the output. The results agree
+with the CPU run up to round-off; in the tested pouch, jelly-roll and P2D cases, with the same time steps and Newton
+iterations and voltages within about 1e-9 V.
+
+```julia
+using BattMo, CUDA
+
+cell_parameters = load_cell_parameters(; from_default_set = "xu_2015")
+cycling_protocol = load_cycling_protocol(; from_default_set = "cc_discharge")
+model_settings = load_model_settings(; from_default_set = "p4d_pouch")
+simulation_settings = load_simulation_settings(; from_default_set = "p4d_pouch")
+simulation_settings["ElectrodeWidthGridPoints"] = 40
+simulation_settings["ElectrodeLengthGridPoints"] = 40
+
+sim = Simulation(LithiumIonBattery(; model_settings), cell_parameters, cycling_protocol; simulation_settings)
+output = solve(sim; execution_backend = "CUDA")
+```
+
+The keyword `execution_backend` overrides the solver setting `"ExecutionBackend"` (`"CPU"`, the default, or
+`"CUDA"`). The CUDA support is a package extension: it is loaded with `using CUDA`. The simulation is built on the CPU
+as usual and moved to the GPU by `solve`.
+
+## Linear solver
+
+The linear solver method `"ParticleSchur"`, the default for P4D models, runs entirely on the GPU: the elimination of
+the particle unknowns, an algebraic multigrid preconditioner for the potentials, the cuSPARSE ILU(0) of the reduced
+system, and FGMRES. On the GPU, the multigrid hierarchy is rebuilt after a solve that took more than 50 FGMRES
+iterations (20 on the CPU), since a rebuild costs as much as about 100 iterations. The method `"Direct"` factorizes the
+Jacobian on the CPU at every Newton iteration; it is correct, but slow for large models. The method `"Iterative"` is
+not supported on the GPU.
+
+## When to use it
+
+Every Newton iteration on the GPU has a fixed cost, from launching its kernels, whatever the size of the model. The GPU
+is therefore meant for large P4D models, of the order of 100,000 unknowns and more; smaller models run faster on the
+CPU. P2D models are far too small: use the CPU, also for calibration. The first time step of a GPU run compiles the
+kernels, which can take a minute.
+
+## Supported models
+
+The GPU runs lithium-ion models with full particle diffusion (`"TransportInSolid": "FullDiffusion"`), the standard
+Butler-Volmer equation, with or without SEI, with all cycling protocols, both flow discretizations, and with the
+`"Decoupled"` thermal model or none. Before moving a simulation to the GPU, `solve` checks the model and names the
+features it does not support:
+
+- the model without particle diffusion,
+- the Chayambuka Butler-Volmer equation, which uses averages over the whole electrolyte in every cell,
+- the `"Sequential"` and `"Coupled"` thermal models,
+- parameter functions that cannot run on the GPU: functions written in Python, and Julia functions that hold data in
+  CPU memory (closures over arrays or mutable objects).
+
+Parameter functions given as numbers, tables, expressions, or Julia functions of their arguments run on the GPU. A
+Julia function that cannot be compiled for the GPU (for example one that allocates arrays or prints) fails at its first
+evaluation, with an error from the GPU compiler that names the function.
+
+Hooks that read the simulator storage during a GPU run see the GPU arrays of all submodels except the control model.
+The `logger` and `hook` keywords of `solve` get the simulator on the GPU.
