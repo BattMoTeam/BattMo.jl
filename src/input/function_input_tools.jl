@@ -256,7 +256,8 @@ function setup_function(base_path, parameter_value, component, parameter_name)
 
         elseif haskey(parameter_value, "x") && haskey(parameter_value, "y")
 
-            interpolant = get_1d_interpolator(parameter_value["x"], parameter_value["y"], cap_endpoints = false)
+            # JSON arrays parse as Vector{Any}, which a device kernel cannot take; float. gives a concrete element type.
+            interpolant = get_1d_interpolator(float.(parameter_value["x"]), float.(parameter_value["y"]), cap_endpoints = false)
             return component == "Electrolyte" ? ConcentrationTable(interpolant) : StoichiometryTable(interpolant)
 
         else

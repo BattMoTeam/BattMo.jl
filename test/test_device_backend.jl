@@ -175,6 +175,11 @@ end
     @test BattMo.kernel_argument_compatible(expression)
     host_value = Ref(1.0)
     @test !BattMo.kernel_argument_compatible((c, T, refT, cmax) -> c * host_value[])
+    # A table read from JSON has arrays of element type Any.
+    table = BattMo.setup_function("", Dict("x" => Any[0, 0.5, 1], "y" => Any[1.0, 0.2, 0.1]), "ActiveMaterial", "OpenCircuitPotential")
+    @test table isa BattMo.StoichiometryTable
+    @test BattMo.kernel_argument_compatible(table)
+    @test table(0.25, 298.15, 298.15, 1.0) ≈ 0.6
 
     model_settings = load_model_settings(; from_default_set = "p2d")
     model_settings["ButlerVolmer"] = "Chayambuka"
