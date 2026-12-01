@@ -58,7 +58,8 @@ kernel_argument_compatible(x) = isbits(Adapt.adapt(ArrayPlaceholderAdaptor(), x)
 Throw an error naming every feature of the battery `model` that a device backend does not support: particle diffusion
 other than "FullDiffusion", the Chayambuka Butler-Volmer equation (it averages over the whole electrolyte in every
 cell), thermal models other than "Decoupled", and parameter functions that cannot be passed to a kernel, such as Python
-functions. A Julia parameter function that does not compile for the device fails at its first evaluation instead.
+functions. A Julia parameter function that does not compile for the device, such as one that reads data in a global
+constant, fails at its first evaluation instead (`device_compile_error`).
 """
 function check_device_support(model::Battery)
     settings = model.settings
@@ -80,6 +81,37 @@ function check_device_support(model::Battery)
     end
     isempty(unsupported) || error("The model uses features that ExecutionBackend does not support on a device:\n  " * join(unsupported, "\n  "))
     return nothing
+end
+
+"""
+    device_compile_error(err, model)
+
+The error to report for `err`, thrown by a simulation of the battery `model` on a device backend. A kernel that the GPU
+compiler rejects (`InvalidIRError`) with a Julia parameter function of `model` in its stack trace becomes an error that
+names the parameter, gives the reason of the compiler, and says what to do. Any other error is returned as it is.
+"""
+function device_compile_error(err, model::Battery)
+    nameof(typeof(err)) == :InvalidIRError || return err
+    text = sprint(showerror, err)
+    frames = Set(match.captures[1] for match in eachmatch(r"\[\d+\] (\S+)", text))
+    culprits = String[]
+    for (key, submodel) in pairs(model.multimodel.models)
+        submodel.system isa BattMoSystem || continue
+        params = submodel.system.params
+        for name in keys(params)
+            func = params[name]
+            func isa Function || continue
+            String(nameof(func)) in frames && push!(culprits, "$name of $key ($(nameof(func)))")
+        end
+    end
+    isempty(culprits) && return err
+    reasons = unique(match.match for match in eachmatch(r"Reason: [^\n]*", text))
+    return ErrorException(
+        "A parameter function cannot run on the device: " * join(culprits, ", ") * ".\n" * join(reasons, "\n") * "\n" *
+            "A device kernel reads only its arguments and constants of isbits type, not data in CPU memory such as an " *
+            "interpolator or an array in a global constant. Give tabulated data as a table with \"x\" and \"y\" keys, " *
+            "which is moved to the device, or write the function in terms of its arguments only."
+    )
 end
 
 """

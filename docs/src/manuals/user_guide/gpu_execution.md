@@ -53,9 +53,19 @@ features it does not support:
 - parameter functions that cannot run on the GPU: functions written in Python, and Julia functions that hold data in
   CPU memory (closures over arrays or mutable objects).
 
-Parameter functions given as numbers, tables, expressions, or Julia functions of their arguments run on the GPU. A
-Julia function that cannot be compiled for the GPU (for example one that allocates arrays or prints) fails at its first
-evaluation, with an error from the GPU compiler that names the function.
+Parameter functions given as numbers, tables, expressions, or Julia functions of their arguments run on the GPU. Tables
+read from JSON files run as they are.
+
+A Julia function that cannot be compiled for the GPU fails at its first evaluation. The error names the parameter and
+gives the reason from the GPU compiler. The check before the transfer cannot detect these functions:
+
+- a function that reads data in CPU memory through a global constant, such as a file that tabulates an open-circuit
+  potential, builds an interpolator of the table in a constant, and evaluates it in the function,
+- a function that allocates arrays or prints.
+
+Give tabulated data as a table with `"x"` and `"y"` keys instead of a function that interpolates it. BattMo moves the
+arrays of a table to the GPU and interpolates it in the same way, linearly in the stoichiometry for an active material
+and in the concentration for the electrolyte.
 
 Hooks that read the simulator storage during a GPU run see the GPU arrays of all submodels except the control model.
 The `logger` and `hook` keywords of `solve` get the simulator on the GPU.

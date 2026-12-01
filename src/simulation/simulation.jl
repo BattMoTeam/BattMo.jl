@@ -559,7 +559,15 @@ function solve_simulation(
     end
 
 
-    tmp_states, jutul_reports = simulate(state0, simulator, timesteps; forces = forces, config = cfg, kwargs...)
+    local tmp_states, jutul_reports
+    try
+        tmp_states, jutul_reports = simulate(state0, simulator, timesteps; forces = forces, config = cfg, kwargs...)
+    catch err
+        isnothing(backend) && rethrow()
+        device_error = device_compile_error(err, model)
+        device_error === err && rethrow()
+        throw(device_error)
+    end
 
     output_states = tmp_states
     report_indices = collect(eachindex(tmp_states))

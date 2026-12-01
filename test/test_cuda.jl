@@ -33,6 +33,11 @@ function cuda_run_summary(output)
     return (; voltage, steps = stats.ministeps, newtons = stats.newtons)
 end
 
+# An open-circuit potential that interpolates a table in a global constant, as OCP files that tabulate a measured curve do.
+# The table is in CPU memory, which a GPU kernel cannot read.
+const CUDA_TEST_HOST_OCP_TABLE = Jutul.get_1d_interpolator([0.0, 0.5, 1.0], [1.0, 0.2, 0.1]; cap_endpoints = false)
+cuda_test_host_ocp(c, T, refT, cmax) = CUDA_TEST_HOST_OCP_TABLE(c / cmax)
+
 if isnothing(Base.find_package("CUDA"))
     @info "CUDA.jl is not installed: the GPU tests are skipped."
 else
@@ -61,6 +66,14 @@ else
                     end
                 end
             end
+        end
+        @testset "A parameter function of host data names the parameter" begin
+            cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+            cell_parameters["NegativeElectrode"]["ActiveMaterial"]["OpenCircuitPotential"] = Dict("FunctionName" => "cuda_test_host_ocp")
+            simulation = Simulation(LithiumIonBattery(), cell_parameters, load_cycling_protocol(; from_default_set = "cc_discharge"))
+            @test_throws "cannot run on the device: ocp_func of NegativeElectrodeActiveMaterial (cuda_test_host_ocp)" solve(
+                simulation; info_level = -1, execution_backend = "CUDA", solver_settings = load_solver_settings(; from_default_set = "direct"),
+            )
         end
     end
 end
