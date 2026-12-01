@@ -91,9 +91,9 @@ function get_solver_settings_meta_data()
         ),
         "Method" => Dict(
             "type" => String,
-            "options" => ["Direct", "Iterative", "UserDefined"],
+            "options" => ["Direct", "Iterative", "ParticleSchur", "UserDefined"],
             "category" => "SolverSettings",
-            "description" => "Linear solver method. \"Direct\" uses the sparse direct solver KLU for P2D models and UMFPACK for P4D models.",
+            "description" => "Linear solver method. \"Direct\" uses the sparse direct solver KLU for P2D models and UMFPACK for P4D models. \"ParticleSchur\" eliminates the particle and SEI unknowns of every electrode cell and solves the rest with FGMRES, AMG and ILU(0); it is the default for P4D models with full particle diffusion.",
         ),
         "FailureCutsTimesteps" => Dict(
             "type" => Bool,

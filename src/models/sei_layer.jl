@@ -128,7 +128,9 @@ function Jutul.update_equation_in_entity!(
         dt,
         ldisc = nothing,
     )
-    # do nothing
+    # The residual comes from the cross term with the electrolyte. Write a zero rather than leave the buffer
+    # untouched: Jutul's sparsity detection would otherwise couple every cell to the first one.
+    return eq_buf[] = zero(eltype(eq_buf))
 end
 
 function Jutul.update_equation_in_entity!(
@@ -141,7 +143,8 @@ function Jutul.update_equation_in_entity!(
         dt,
         ldisc = nothing,
     )
-    # do nothing
+    # As for the SEI mass conservation: the residual comes from the cross term.
+    return eq_buf[] = zero(eltype(eq_buf))
 end
 
 function apply_bc_to_equation!(storage, parameters, model::SEImodel, eq::SEIMassConservation, eq_s)
