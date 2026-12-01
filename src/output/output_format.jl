@@ -194,33 +194,11 @@ function effective_net_reaction_overpotential(
 end
 
 function eval_ocp_from_system(system, c::Real, T::Real)
-    params = system.params
-    ocp_fun = system[:ocp_func]
     cmax = system[:maximum_concentration]
     refT = get_reference_temperature(system)
     c_clamped = clamp(c, 1.0e-12, cmax - 1.0e-12)
-
-    if haskey(params, :ocp_funcconstant)
-        return ocp_fun
-    elseif haskey(params, :ocp_funcdata)
-        return ocp_fun(c_clamped / cmax)
-    end
-
-    # Handle several OCP function signatures used across parameter definitions.
-    for candidate in (
-            () -> ocp_fun(c_clamped, T, refT, cmax),
-            () -> ocp_fun(c_clamped, T, cmax),
-            () -> ocp_fun(c_clamped, T),
-            () -> ocp_fun(c_clamped),
-        )
-        try
-            return candidate()
-        catch err
-            err isa MethodError || rethrow(err)
-        end
-    end
-
-    error("Failed to evaluate OCP function for concentration $c_clamped and temperature $T.")
+    # Every kind of open-circuit potential takes the arguments (c, T, refT, cmax).
+    return system[:ocp_func](c_clamped, T, refT, cmax)
 end
 
 """
@@ -383,8 +361,8 @@ function compute_voltage_breakdown(output::SimulationOutput)
         cmax_n > 0 &&
         isfinite(cmax_p) &&
         cmax_p > 0 &&
-        (bv_ne != "Chayambuka") &&
-        (bv_pe != "Chayambuka")
+        !(bv_ne isa ChayambukaButlerVolmer) &&
+        !(bv_pe isa ChayambukaButlerVolmer)
 
     t_plus = output.input["CellParameters"]["Electrolyte"]["TransferenceNumber"]
     F = FARADAY_CONSTANT

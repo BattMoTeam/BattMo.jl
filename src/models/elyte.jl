@@ -12,7 +12,7 @@ export
 
 const ElectrolyteParameters = JutulStorage
 
-struct Electrolyte{P, D} <: BattMoSystem where {D <: AbstractDict}
+struct Electrolyte{P} <: BattMoSystem
     params::P
     #
     # - bruggeman
@@ -25,14 +25,13 @@ struct Electrolyte{P, D} <: BattMoSystem where {D <: AbstractDict}
     # - transference
     # - electrolyte_density
     # - separator_density
-    scalings::D
 end
 
-function Electrolyte(params::ElectrolyteParameters, scalings = Dict())
+function Electrolyte(params::ElectrolyteParameters)
     # Immutable storage gives the flux and secondary-variable kernels concretely typed
     # parameters, as for the active material
     params = convert_to_immutable_storage(params)
-    return Electrolyte{typeof(params), typeof(scalings)}(params, scalings)
+    return Electrolyte{typeof(params)}(params)
 end
 
 # Alias for convenience
@@ -112,20 +111,17 @@ end
 # Secondary Variables #
 #######################
 
-const poly_param = [
-    -10.5       0.074       -6.96e-5;
-    0.668e-3    -1.78e-5    2.8e-8;
-    0.494e-6    -8.86e-10   0
-]
-const p1 = Polynomial(poly_param[1:end, 1])
-const p2 = Polynomial(poly_param[1:end, 2])
-const p3 = Polynomial(poly_param[1:end, 3])
+# Coefficients of the conductivity polynomials in the concentration, lowest degree first. Tuples, not
+# arrays or Polynomials, so that the functions also run inside GPU kernels.
+const p1 = (-10.5, 0.668e-3, 0.494e-6)
+const p2 = (0.074, -1.78e-5, -8.86e-10)
+const p3 = (-6.96e-5, 2.8e-8)
 
 @inline function computeElectrolyteConductivity_default(c::Real, T::Real)
     """ Compute the electrolyte conductivity as a function of temperature and concentration
     """
     fact = 1.0e-4
-    return fact * c * (p1(c) + p2(c) * T + p3(c) * T^2)^2
+    return fact * c * (evalpoly(c, p1) + evalpoly(c, p2) * T + evalpoly(c, p3) * T^2)^2
 end
 
 @inline function computeElectrolyteConductivity_chen_2020(c::Real, T::Real)
@@ -156,20 +152,14 @@ end
     return conductivity
 end
 
-const diff_params = [
-    -4.43   -54;
-    -0.22   0.0
-]
-const Tgi = [229 5.0]
-
 @inline function computeDiffusionCoefficient_default(c::Real, T::Real)
     """ Compute the diffusion coefficient as a function of temperature and concentration
     """
     return (
         1.0e-4 * 10^(
-            diff_params[1, 1] +
-                diff_params[1, 2] / (T - Tgi[1] - Tgi[2] * c * 1.0e-3) +
-                diff_params[2, 1] * c * 1.0e-3
+            -4.43 +
+                -54.0 / (T - 229.0 - 5.0 * c * 1.0e-3) +
+                -0.22 * c * 1.0e-3
         )
     )
 end
@@ -185,17 +175,9 @@ end
 @inline function computeDiffusionCoefficient_xu_2015(c::Real, T::Real)
     """ Compute the diffusion coefficient as a function of concentration
     """
-    # Calculate diffusion coefficients constant for the diffusion coefficient calculation
-    cnst = [
-        -4.43 -54
-        -0.22 0.0
-    ]
-
-    Tgi = [229 5.0]
-
     # Diffusion coefficient, [m^2 s^-1]
     #Removed 10⁻⁴ otherwise the same
-    D = 10^((cnst[1, 1] + cnst[1, 2] / (T - Tgi[1] - Tgi[2] * c * 1.0e-3) + cnst[2, 1] * c * 1.0e-3))
+    D = 10^((-4.43 + -54.0 / (T - 229.0 - 5.0 * c * 1.0e-3) + -0.22 * c * 1.0e-3))
     return D
 end
 
@@ -220,24 +202,10 @@ end
 
         # We use Bruggeman coefficient
 
-        function_type = model.system.params[:ionic_conductivity_func_type]
+        conductivity_function = model.system[:ionic_conductivity_func]
         for i in ix
-            b = BruggemanCoefficient[i]
-            if function_type == :interpolator
-
-                @inbounds kappa[i] = model.system[:ionic_conductivity_func](ElectrolyteConcentration[i]) * VolumeFraction[i]^b
-
-            elseif function_type == :constant
-
-                @inbounds kappa[i] = model.system[:ionic_conductivity_func] * VolumeFraction[i]^b
-
-            elseif function_type == :expression || function_type == :function
-
-                @inbounds kappa[i] = model.system[:ionic_conductivity_func](ElectrolyteConcentration[i], Temperature[i]) * VolumeFraction[i]^b
-
-            else
-                error("ElectronicConductivity function type not recognized")
-            end
+            @inbounds b = BruggemanCoefficient[i]
+            @inbounds kappa[i] = conductivity_function(ElectrolyteConcentration[i], Temperature[i]) * VolumeFraction[i]^b
         end
     end
 )
@@ -246,24 +214,10 @@ end
     """ Register diffusivity function
     """
 
-    function_type = model.system.params[:diffusion_coefficient_func_type]
+    diffusion_function = model.system[:diffusion_coefficient_func]
     for i in ix
-        b = BruggemanCoefficient[i]
-        if function_type == :interpolator
-
-            @inbounds D[i] = model.system[:diffusion_coefficient_func](ElectrolyteConcentration[i]) * VolumeFraction[i]^b
-
-        elseif function_type == :constant
-            @inbounds D[i] = model.system[:diffusion_coefficient_func] * VolumeFraction[i]^b
-
-        elseif function_type == :expression || function_type == :function
-
-            @inbounds D[i] = model.system[:diffusion_coefficient_func](ElectrolyteConcentration[i], Temperature[i]) * VolumeFraction[i]^b
-
-        else
-            error("Diffusivity function type not recognized")
-        end
-
+        @inbounds b = BruggemanCoefficient[i]
+        @inbounds D[i] = diffusion_function(ElectrolyteConcentration[i], Temperature[i]) * VolumeFraction[i]^b
     end
 
 end
