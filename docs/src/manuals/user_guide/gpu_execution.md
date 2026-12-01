@@ -67,5 +67,33 @@ Give tabulated data as a table with `"x"` and `"y"` keys instead of a function t
 arrays of a table to the GPU and interpolates it in the same way, linearly in the stoichiometry for an active material
 and in the concentration for the electrolyte.
 
+## Tabulated parameters
+
+A measured open-circuit potential is often tabulated against the stoichiometry. On the GPU, give it as a table, here the
+graphite of `xu_2015`. In a parameter file:
+
+```json
+"OpenCircuitPotential": {
+    "x": [0.001, 0.05, 0.1, ..., 0.999],
+    "y": [1.223, 0.326, 0.217, ..., 0.006]
+}
+```
+
+or in Julia, with the stoichiometry `x` and the potential `y` as vectors:
+
+```julia
+cell_parameters["NegativeElectrode"]["ActiveMaterial"]["OpenCircuitPotential"] = Dict("x" => x, "y" => y)
+```
+
+Do not give it as a function that interpolates a table held in a global constant:
+
+```julia
+const GRAPHITE_OCP = Jutul.get_1d_interpolator(x, y; cap_endpoints = false)
+graphite_ocp(c, T, refT, cmax) = GRAPHITE_OCP(c / cmax)
+```
+
+That function runs on the CPU, but its table stays in CPU memory, where a GPU kernel cannot read it. The table input
+interpolates the same points in the same way, and its arrays are moved to the GPU with the rest of the model.
+
 Hooks that read the simulator storage during a GPU run see the GPU arrays of all submodels except the control model.
 The `logger` and `hook` keywords of `solve` get the simulator on the GPU.
