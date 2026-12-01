@@ -89,6 +89,13 @@ function get_solver_settings_meta_data()
             "category" => "SolverSettings",
             "description" => "Verbosity for linear solver.",
         ),
+        "ExecutionBackend" => Dict(
+            "type" => String,
+            "variable_name" => "execution_backend",
+            "options" => ["CPU", "CUDA"],
+            "category" => "SolverSettings",
+            "description" => "Hardware that runs the simulation. \"CUDA\" evaluates and solves the model on an NVIDIA GPU (needs `using CUDA`), with the control on the CPU; supported for lithium-ion models with full particle diffusion, the standard Butler-Volmer equation, optional SEI, and no thermal model other than \"Decoupled\". It is meant for large P4D models. The default is \"CPU\".",
+        ),
         "Method" => Dict(
             "type" => String,
             "options" => ["Direct", "Iterative", "ParticleSchur", "UserDefined"],

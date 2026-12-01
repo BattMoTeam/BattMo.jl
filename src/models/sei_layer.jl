@@ -224,19 +224,11 @@ function sei_intercalation_rate(
     rate_constant = electrode_state.ReactionRateConstant[electrode_cell]
     temperature = electrode_state.Temperature[electrode_cell]
     electrolyte_concentration = electrolyte_state.ElectrolyteConcentration[electrolyte_cell]
-    if active_material.params[:setting_butler_volmer] == "Chayambuka"
-        concentration = electrode_state.ParticleConcentration[electrode_cell]
-        return reaction_rate_chayambuka(
-            overpotential, surface_concentration, rate_constant, temperature,
-            electrolyte_concentration, active_material, electrolyte, concentration,
-            mean(concentration), mean(electrolyte_state.ElectrolyteConcentration),
-        )
-    else
-        return reaction_rate(
-            overpotential, surface_concentration, rate_constant, temperature,
-            electrolyte_concentration, active_material, electrolyte,
-        )
-    end
+    return butler_volmer_rate(
+        active_material.params[:setting_butler_volmer], overpotential, surface_concentration, rate_constant,
+        temperature, electrolyte_concentration, active_material, electrolyte,
+        electrode_state.ParticleConcentration[electrode_cell], electrolyte_state.ElectrolyteConcentration,
+    )
 end
 
 function Jutul.update_cross_term_in_entity!(

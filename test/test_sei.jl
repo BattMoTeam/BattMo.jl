@@ -403,4 +403,21 @@ end
     end
 end
 
+@testset "SEI equations couple only to their own cell" begin
+    # The SEI residuals come from the cross term with the electrolyte. If the equations of the active material left their
+    # buffer untouched, Jutul's sparsity detection coupled the SEI equations of every cell to the unknowns of the first.
+    sim = sei_simulation()
+    model, storage = sim.model.multimodel, sim.simulator.storage
+    jacobian = storage.LinearizedSystem.jac
+    label = :NegativeElectrodeActiveMaterial
+    thickness = BattMo.setup_subset_residual_map(model, storage, [label], :NormalizedSEIThickness)
+    mass_rows = BattMo.setup_subset_equation_map(model, storage, [label], :sei_mass_cons)
+    drop_rows = BattMo.setup_subset_equation_map(model, storage, [label], :sei_voltage_drop)
+    @test length(thickness) > 1
+    for (cell, column) in enumerate(thickness)
+        rows = jacobian.rowval[jacobian.colptr[column]:(jacobian.colptr[column + 1] - 1)]
+        @test intersect(rows, vcat(mass_rows, drop_rows)) == [mass_rows[cell], drop_rows[cell]]
+    end
+end
+
 end # module

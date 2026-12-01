@@ -376,18 +376,18 @@ function setup_submodels(inputparams::MatlabInput)
         am_params[:charge_transfer_coefficient] = inputparams_itf["chargeTransferCoefficient"]
         am_params[:maximum_concentration] = inputparams_itf["saturationConcentration"]
         am_params[:volumetric_surface_area] = inputparams_itf["volumetricSurfaceArea"]
-        am_params[:setting_butler_volmer] = "Standard"
+        am_params[:setting_butler_volmer] = StandardButlerVolmer()
         k0 = inputparams_itf["reactionRateConstant"]
         Eak = inputparams_itf["activationEnergyOfReaction"]
 
-        am_params[:setting_temperature_dependence] = true
-        am_params[:reaction_rate_constant_func] = k0
-        am_params[:ecd_funcconstant] = true
+        am_params[:setting_temperature_dependence] = ArrheniusTemperatureDependence()
+        am_params[:reaction_rate_constant_func] = ConstantFunction(k0)
         am_params[:activation_energy_of_reaction] = Eak
 
         funcname = inputparams_itf["openCircuitPotential"]["functionName"] # This matlab parameter must have been converted from function handle to string before call
         func = getfield(BattMo, Symbol(funcname))
         am_params[:ocp_func] = func
+        am_params[:entropy_change_func] = ConstantFunction(0.0)
 
         am_params[:theta0] = inputparams_itf["guestStoichiometry0"]
         am_params[:theta100] = inputparams_itf["guestStoichiometry100"]
@@ -398,10 +398,7 @@ function setup_submodels(inputparams::MatlabInput)
             N = Int64(inputparams_sd["N"])
             D = inputparams_sd["referenceDiffusionCoefficient"]
 
-            am_params[:diff_funcconstant] = true
-            am_params[:diff_func] = D
-            am_params[:diffusion_coefficient_func] = D
-            am_params[:diffusion_coefficient_func_type] = :constant
+            am_params[:diffusion_coefficient_func] = ConstantFunction(D)
 
             sys_am = ActiveMaterialP2D(am_params, rp, N)
         else
@@ -460,15 +457,11 @@ function setup_submodels(inputparams::MatlabInput)
 
     # setup diffusion coefficient function, hard coded for the moment because function name is not passed throught model
     # TODO : add general code
-    funcname = "computeDiffusionCoefficient_default"
-    func = getfield(BattMo, Symbol(funcname))
-    params[:diffusivity_func] = func
+    params[:diffusion_coefficient_func] = computeDiffusionCoefficient_default
 
     # setup diffusion coefficient function
     # TODO : add general code
-    funcname = "computeElectrolyteConductivity_default"
-    func = getfield(BattMo, Symbol(funcname))
-    params[:conductivity_func] = func
+    params[:ionic_conductivity_func] = computeElectrolyteConductivity_default
 
     elyte = Electrolyte(params)
     model_elyte = setup_component(
@@ -963,6 +956,15 @@ function exported_model_to_domain(
         data_domain[:bcDirHalfTrans, BoundaryDirichletFaces()] = trans
         data_domain[:bcDirCells, BoundaryDirichletFaces()] = bccells # index for all faces
         data_domain[:bcDirInds, BoundaryDirichletFaces()] = ind
+
+        if nb > 0
+            # The boundary condition is applied from the discretization (apply_bc_to_equation!).
+            dirichlet = dirichlet_boundary_data(vec(collect(trans)), vec(collect(bccells)))
+            domain = DiscretizedDomain(G, (flow = flow, dirichlet = dirichlet))
+            for (k, v) in data_domain.entities
+                domain.entities[k] = v
+            end
+        end
 
     end
 

@@ -121,8 +121,7 @@ end
 function setup_equilibrium_ocp(cell_parameters, electrode)
     am = cell_parameters[electrode]["ActiveMaterial"]
     base_path = isnothing(cell_parameters.source_path) ? pwd() : dirname(cell_parameters.source_path)
-    func, func_type = setup_function(base_path, am["OpenCircuitPotential"], "ActiveMaterial", "OpenCircuitPotential")
-    return (func = func, type = func_type)
+    return setup_function(base_path, am["OpenCircuitPotential"], "ActiveMaterial", "OpenCircuitPotential")
 end
 
 function equilibrium_active_material_volume(cell_parameters, electrode)
@@ -139,13 +138,9 @@ function equilibrium_active_material_volume(cell_parameters, electrode)
     return coating_volume * coating["EffectiveDensity"] * am["MassFraction"] / am["Density"]
 end
 
-function evaluate_equilibrium_ocp(ocp, theta, cmax, temperature)
-    if ocp.type == :interpolator
-        return ocp.func(theta)
-    else
-        return ocp.func(theta * cmax, temperature, 298.15, cmax)
-    end
-end
+evaluate_equilibrium_ocp(ocp, theta, cmax, temperature) = ocp(theta * cmax, temperature, 298.15, cmax)
+# A table is evaluated at the stoichiometry itself, without the round trip through the concentration.
+evaluate_equilibrium_ocp(ocp::StoichiometryTable, theta, cmax, temperature) = ocp.interpolant(theta)
 
 function equilibrium_stoichiometries(eqc::EquilibriumCalibration, t, x)
     ne_theta100, ne_cmax, pe_theta100, pe_cmax = x
@@ -258,7 +253,12 @@ end
 Calibrate the equilibrium discharge curve with `Jutul.LBFGS.optimize_bound_constrained` and
 return the calibrated parameter vector.
 """
-function solve(
+function solve(eqc::EquilibriumCalibration; kwarg...)
+    # The open-circuit potentials are called directly: run in the latest world, as solve(::Simulation) does.
+    return Base.invokelatest(solve_equilibrium_calibration, eqc; kwarg...)
+end
+
+function solve_equilibrium_calibration(
         eqc::EquilibriumCalibration;
         grad_tol = 1.0e-6,
         obj_change_tol = 1.0e-8,

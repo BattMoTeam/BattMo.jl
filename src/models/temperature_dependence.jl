@@ -19,13 +19,22 @@ end
 
 end
 
-@inline function temperature_dependent(T, A0, Ea, dependent, refT = DEFAULT_REFERENCE_TEMPERATURE)
+""" Temperature dependence of the electrode diffusion coefficients and reaction rates (model setting
+"TemperatureDependence"), stored in the active material parameters and dispatched on
+"""
+abstract type TemperatureDependence end
+struct NoTemperatureDependence <: TemperatureDependence end
+struct ArrheniusTemperatureDependence <: TemperatureDependence end
 
-    if dependent == :Arrhenius
-        val = arrhenius(T, A0, Ea, refT)
+function temperature_dependence(setting)
+    if isnothing(setting)
+        return NoTemperatureDependence()
+    elseif setting == "Arrhenius"
+        return ArrheniusTemperatureDependence()
     else
-        val = A0
+        error("TemperatureDependence \"$setting\" is not recognized. Use \"Arrhenius\" or leave it out.")
     end
-    return val
-
 end
+
+@inline temperature_dependent(T, A0, Ea, ::ArrheniusTemperatureDependence, refT = DEFAULT_REFERENCE_TEMPERATURE) = arrhenius(T, A0, Ea, refT)
+@inline temperature_dependent(T, A0, Ea, ::NoTemperatureDependence, refT = DEFAULT_REFERENCE_TEMPERATURE) = A0

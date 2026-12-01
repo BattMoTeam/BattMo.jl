@@ -25,7 +25,7 @@ abstract type AbstractActiveMaterial{label} <: BattMoSystem end
 
 activematerial_label(::AbstractActiveMaterial{label}) where {label} = label
 
-struct ActiveMaterial{label, D, T, Di} <: AbstractActiveMaterial{label} where {D <: SolidDiffusionDiscretization, T <: ActiveMaterialParameters, Di <: AbstractDict}
+struct ActiveMaterial{label, D, T} <: AbstractActiveMaterial{label} where {D <: SolidDiffusionDiscretization, T <: ActiveMaterialParameters}
     params::T
     # At the moment the following keys are include
     # - diffusion_coef_func::F where {F <: Function}
@@ -55,11 +55,9 @@ struct ActiveMaterial{label, D, T, Di} <: AbstractActiveMaterial{label} where {D
 
     discretization::D
 
-    scalings::Di
-
 end
 
-const ActiveMaterialP2D{label, D, T, Di} = ActiveMaterial{label, D, T, Di}
+const ActiveMaterialP2D{label, D, T} = ActiveMaterial{label, D, T}
 const ActiveMaterialNoParticleDiffusion{T} = ActiveMaterial{nothing, NoParticleDiffusion, T}
 
 struct OpenCircuitPotential <: ScalarVariable end
@@ -85,18 +83,18 @@ const ActiveMaterialModel = SimulationModel{O, S} where {O <: JutulDomain, S <: 
 ## Create ActiveMaterial with full p2d solid diffusion
 # The solid diffusion coefficient is not part of the discretization: it is the secondary
 # variable DiffusionCoefficient, which depends on concentration and temperature
-function ActiveMaterialP2D(params::ActiveMaterialParameters, rp, N, scalings = Dict(); label::Union{Nothing, Symbol} = nothing)
+function ActiveMaterialP2D(params::ActiveMaterialParameters, rp, N; label::Union{Nothing, Symbol} = nothing)
     data = setupSolidDiffusionDiscretization(rp, N)
     discretization = P2Ddiscretization(data)
     params = convert_to_immutable_storage(params)
-    return ActiveMaterialP2D{label, typeof(discretization), typeof(params), typeof(scalings)}(params, discretization, scalings)
+    return ActiveMaterialP2D{label, typeof(discretization), typeof(params)}(params, discretization)
 end
 
 ## Create ActiveMaterial with no solid diffusion
-function ActiveMaterialNoParticleDiffusion(params::ActiveMaterialParameters, scalings = Dict())
+function ActiveMaterialNoParticleDiffusion(params::ActiveMaterialParameters)
     discretization = NoParticleDiffusion()
     params = convert_to_immutable_storage(params)
-    return ActiveMaterialNoParticleDiffusion{NoParticleDiffusion, typeof(params), typeof(scalings)}(params, discretization, scalings)
+    return ActiveMaterialNoParticleDiffusion{typeof(params)}(params, discretization)
 end
 
 
@@ -279,38 +277,20 @@ end
     function update_vocp!(
             OpenCircuitPotential,
             tv::OpenCircuitPotential,
-            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T, Di}, <:Any, <:Any},
+            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T}, <:Any, <:Any},
             Temperature,
             SurfaceConcentration,
             EntropyChange,
             ix,
-        ) where {label, D, T, Di}
+        ) where {label, D, T}
 
         ocp_func = model.system.params[:ocp_func]
-        function_type = model.system.params[:ocp_func_type]
 
         cmax = model.system.params[:maximum_concentration]
         refT = model.system.params[:reference_temperature]
 
         for cell in ix
-
-            if function_type == :interpolator
-
-                @inbounds OpenCircuitPotential[cell] = ocp_func(SurfaceConcentration[cell] / cmax)
-
-            elseif function_type == :expression || function_type == :function
-
-                @inbounds OpenCircuitPotential[cell] = ocp_func(SurfaceConcentration[cell], Temperature[cell], refT, cmax)
-
-            elseif function_type == :constant
-
-                @inbounds OpenCircuitPotential[cell] = ocp_func
-
-            else
-                error("Open Circuit Potential function type not recognized")
-
-            end
-
+            @inbounds OpenCircuitPotential[cell] = ocp_func(SurfaceConcentration[cell], Temperature[cell], refT, cmax)
         end
 
         if model.system.params[:include_entropy_change]
@@ -330,10 +310,10 @@ end
     function update_entropychange!(
             EntropyChange,
             tv::EntropyChange,
-            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T, Di}, <:Any, <:Any},
+            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T}, <:Any, <:Any},
             SurfaceConcentration,
             ix
-        ) where {label, D, T, Di}
+        ) where {label, D, T}
 
 
         if !model.system.params[:include_entropy_change]
@@ -341,30 +321,10 @@ end
         end
 
         entropy_change_function = model.system.params[:entropy_change_func]
-        function_type = model.system.params[:entropy_change_func_type]
         cmax = model.system.params[:maximum_concentration]
 
         for cell in ix
-
-            if function_type == :interpolator
-
-                @inbounds EntropyChange[cell] = entropy_change_function(SurfaceConcentration[cell] / cmax)
-
-            elseif function_type == :expression || function_type == :function
-
-                @inbounds EntropyChange[cell] = entropy_change_function(SurfaceConcentration[cell], cmax)
-
-            elseif function_type == :constant
-
-                @inbounds EntropyChange[cell] = entropy_change_function
-
-            else
-
-                error("number of arguments not implemented")
-
-            end
-
-
+            @inbounds EntropyChange[cell] = entropy_change_function(SurfaceConcentration[cell], cmax)
         end
     end
 )
@@ -374,46 +334,25 @@ end
     function update_diffusion_coefficient!(
             DiffusionCoefficient,
             tv::DiffusionCoefficient,
-            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T, Di}, <:Any, <:Any},
+            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T}, <:Any, <:Any},
             Temperature,
             SurfaceConcentration,
             ix,
-        ) where {label, D, T, Di}
+        ) where {label, D, T}
 
         diffusion_coefficient_function = model.system.params[:diffusion_coefficient_func]
-        function_type = model.system.params[:diffusion_coefficient_func_type]
 
         cmax = model.system.params[:maximum_concentration]
-        temperature_dependence_model = Symbol(model.system.params[:setting_temperature_dependence])
+        temperature_dependence = model.system.params[:setting_temperature_dependence]
         refT = model.system.params[:reference_temperature]
 
         Ea = haskey(model.system.params, :activation_energy_of_diffusion) ?
             model.system.params[:activation_energy_of_diffusion] :
             0.0
 
-        if Jutul.haskey(model.system.params, :diff_funcexp)
-            theta0 = model.system.params[:theta0]
-            theta100 = model.system.params[:theta100]
-        end
-
-
         for cell in ix
-
-            if function_type == :expression || function_type == :function
-
-                @inbounds DiffusionCoefficient[cell] = temperature_dependent(Temperature[cell], diffusion_coefficient_function(SurfaceConcentration[cell], Temperature[cell], refT, cmax), Ea, temperature_dependence_model, refT)
-
-            elseif function_type == :interpolator
-
-                @inbounds DiffusionCoefficient[cell] = temperature_dependent(Temperature[cell], diffusion_coefficient_function(SurfaceConcentration[cell] / cmax), Ea, temperature_dependence_model, refT)
-
-            elseif function_type == :constant
-
-                @inbounds DiffusionCoefficient[cell] = temperature_dependent(Temperature[cell], diffusion_coefficient_function, Ea, temperature_dependence_model, refT)
-
-            else
-                error("Diffusion Coefficient function type not recognized")
-            end
+            @inbounds D_ref = diffusion_coefficient_function(SurfaceConcentration[cell], Temperature[cell], refT, cmax)
+            @inbounds DiffusionCoefficient[cell] = temperature_dependent(Temperature[cell], D_ref, Ea, temperature_dependence, refT)
         end
     end
 )
@@ -422,40 +361,23 @@ end
     function update_reaction_rate!(
             ReactionRateConstant,
             tv::ReactionRateConstant,
-            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T, Di}, <:Any, <:Any},
+            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T}, <:Any, <:Any},
             SurfaceConcentration,
             Temperature,
             ix
-        ) where {label, D, T, Di}
+        ) where {label, D, T}
 
         reaction_rate_function = model.system.params[:reaction_rate_constant_func]
-        function_type = model.system.params[:reaction_rate_constant_func_type]
 
-
-        Ea = hasproperty(model.system.params, :activation_energy_of_reaction) ? model.system.params[:activation_energy_of_reaction] : 0.0
+        Ea = haskey(model.system.params, :activation_energy_of_reaction) ? model.system.params[:activation_energy_of_reaction] : 0.0
 
         cmax = model.system.params[:maximum_concentration]
-        temperature_dependence_model = Symbol(model.system.params[:setting_temperature_dependence])
+        temperature_dependence = model.system.params[:setting_temperature_dependence]
         refT = model.system.params[:reference_temperature]
 
-
         for cell in ix
-
-            if function_type == :expression || function_type == :function
-
-                @inbounds ReactionRateConstant[cell] = temperature_dependent(Temperature[cell], reaction_rate_function(SurfaceConcentration[cell], Temperature[cell], refT, cmax), Ea, temperature_dependence_model, refT)
-
-            elseif function_type == :interpolator
-
-                @inbounds ReactionRateConstant[cell] = temperature_dependent(Temperature[cell], reaction_rate_function(SurfaceConcentration[cell] / cmax), Ea, temperature_dependence_model, refT)
-
-            elseif function_type == :constant
-
-                @inbounds ReactionRateConstant[cell] = temperature_dependent(Temperature[cell], reaction_rate_function, Ea, temperature_dependence_model, refT)
-
-            else
-                error("Reaction Rate Constant function type not recognized")
-            end
+            @inbounds R_ref = reaction_rate_function(SurfaceConcentration[cell], Temperature[cell], refT, cmax)
+            @inbounds ReactionRateConstant[cell] = temperature_dependent(Temperature[cell], R_ref, Ea, temperature_dependence, refT)
         end
     end
 )
@@ -464,11 +386,11 @@ end
     function update_solid_diffusion_flux!(
             SolidDiffFlux,
             tv::SolidDiffFlux,
-            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T, Di}, <:Any, <:Any},
+            model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T}, <:Any, <:Any},
             ParticleConcentration,
             DiffusionCoefficient,
             ix,
-        ) where {label, D, T, Di}
+        ) where {label, D, T}
         s = model.system
         for cell in ix
             @inbounds @views update_solid_flux!(SolidDiffFlux[:, cell], ParticleConcentration[:, cell], DiffusionCoefficient[cell], s)
