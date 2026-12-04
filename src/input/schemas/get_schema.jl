@@ -130,12 +130,14 @@ function get_schema_cell_parameters(model_settings::ModelSettings)
                     "ElectrodeLength" => create_property(parameter_meta, "ElectrodeLength"),
                     "NumberOfLayersInParallel" => create_property(parameter_meta, "NumberOfLayersInParallel"),
                     "DoubleCoatedElectrodes" => create_property(parameter_meta, "DoubleCoatedElectrodes"),
+                    "CloseOffWithNegativeElectrode" => create_property(parameter_meta, "CloseOffWithNegativeElectrode"),
                     "TabsOnSameSide" => create_property(parameter_meta, "TabsOnSameSide"),
                     "TabLength" => create_property(parameter_meta, "TabLength"),
                     "TabWidth" => create_property(parameter_meta, "TabWidth"),
                     "Height" => create_property(parameter_meta, "Height"),
                     "ElectrodeGeometricSurfaceArea" => create_property(parameter_meta, "ElectrodeGeometricSurfaceArea"),
                     "SurfaceHeatTransferCoefficient" => create_property(parameter_meta, "SurfaceHeatTransferCoefficient"),
+                    "ReferenceTemperature" => create_property(parameter_meta, "ReferenceTemperature"),
                 ),
                 "required" => [],
             ),
@@ -165,6 +167,7 @@ function get_schema_cell_parameters(model_settings::ModelSettings)
                             "StoichiometricCoefficientAtSOC100" => create_property(parameter_meta, "StoichiometricCoefficientAtSOC100"),
                             "OpenCircuitPotential" => create_property(parameter_meta, "OpenCircuitPotential"),
                             "EntropyChange" => create_property(parameter_meta, "EntropyChange"),
+                            "IncludeEntropyChange" => create_property(parameter_meta, "IncludeEntropyChange"),
                             "NumberOfElectronsTransfered" => create_property(parameter_meta, "NumberOfElectronsTransfered"),
                             "ActivationEnergyOfReaction" => create_property(parameter_meta, "ActivationEnergyOfReaction"),
                             "ActivationEnergyOfDiffusion" => create_property(parameter_meta, "ActivationEnergyOfDiffusion"),
@@ -258,6 +261,7 @@ function get_schema_cell_parameters(model_settings::ModelSettings)
                             "StoichiometricCoefficientAtSOC100" => create_property(parameter_meta, "StoichiometricCoefficientAtSOC100"),
                             "OpenCircuitPotential" => create_property(parameter_meta, "OpenCircuitPotential"),
                             "EntropyChange" => create_property(parameter_meta, "EntropyChange"),
+                            "IncludeEntropyChange" => create_property(parameter_meta, "IncludeEntropyChange"),
                             "NumberOfElectronsTransfered" => create_property(parameter_meta, "NumberOfElectronsTransfered"),
                             "ActivationEnergyOfReaction" => create_property(parameter_meta, "ActivationEnergyOfReaction"),
                             "ActivationEnergyOfDiffusion" => create_property(parameter_meta, "ActivationEnergyOfDiffusion"),
@@ -333,12 +337,26 @@ function get_schema_cell_parameters(model_settings::ModelSettings)
                     "Concentration" => create_property(parameter_meta, "Concentration"),
                     "IonicConductivity" => create_property(parameter_meta, "IonicConductivity"),
                     "DiffusionCoefficient" => create_property(parameter_meta, "DiffusionCoefficient"),
+                    # One value for all regions, or one value per region
+                    "BruggemanCoefficient" => Dict(
+                        "oneOf" => [
+                            create_property(parameter_meta, "BruggemanCoefficient"),
+                            Dict(
+                                "type" => "object",
+                                "properties" => Dict(
+                                    region => create_property(parameter_meta, "BruggemanCoefficient") for region in ("NegativeElectrode", "Separator", "PositiveElectrode")
+                                ),
+                                "required" => ["NegativeElectrode", "Separator", "PositiveElectrode"],
+                                "additionalProperties" => false,
+                            ),
+                        ],
+                    ),
                     "ChargeNumber" => create_property(parameter_meta, "ChargeNumber"),
                     "TransferenceNumber" => create_property(parameter_meta, "TransferenceNumber"),
                     "SpecificHeatCapacity" => create_property(parameter_meta, "SpecificHeatCapacity"),
                     "ThermalConductivity" => create_property(parameter_meta, "ThermalConductivity"),
                 ),
-                "required" => ["Concentration", "Density", "DiffusionCoefficient", "IonicConductivity", "ChargeNumber", "TransferenceNumber"],
+                "required" => ["Concentration", "Density", "DiffusionCoefficient", "IonicConductivity", "BruggemanCoefficient", "ChargeNumber", "TransferenceNumber"],
             ),
         ),
         "required" => ["Cell", "NegativeElectrode", "PositiveElectrode", "Separator", "Electrolyte"],
@@ -468,15 +486,21 @@ function get_schema_cycling_protocol(model_settings::ModelSettings)
             "TotalNumberOfCycles" => create_property(parameter_meta, "TotalNumberOfCycles"),
             "CRate" => create_property(parameter_meta, "CRate"),
             "DRate" => create_property(parameter_meta, "DRate"),
+            "RateCapacity" => create_property(parameter_meta, "RateCapacity"),
             "LowerVoltageLimit" => create_property(parameter_meta, "LowerVoltageLimit"),
             "UpperVoltageLimit" => create_property(parameter_meta, "UpperVoltageLimit"),
             "InitialControl" => create_property(parameter_meta, "InitialControl"),
             "CurrentChangeLimit" => create_property(parameter_meta, "CurrentChangeLimit"),
+            "CVCurrentCutoff" => create_property(parameter_meta, "CVCurrentCutoff"),
             "VoltageChangeLimit" => create_property(parameter_meta, "VoltageChangeLimit"),
             "AmbientTemperature" => create_property(parameter_meta, "AmbientTemperature"),
             "InitialTemperature" => create_property(parameter_meta, "InitialTemperature"),
             "Times" => create_property(parameter_meta, "Times"),
             "Currents" => create_property(parameter_meta, "Currents"),
+            "Duration" => create_property(parameter_meta, "Duration"),
+            "VoltageTolerance" => create_property(parameter_meta, "VoltageTolerance"),
+            "EndAfterConstantVoltage" => create_property(parameter_meta, "EndAfterConstantVoltage"),
+            "Steps" => create_property(parameter_meta, "Steps"),
         ),
         "required" => ["Protocol"],
         "allOf" => [
@@ -579,6 +603,24 @@ function get_schema_cycling_protocol(model_settings::ModelSettings)
                     ],
                 ),
             ),
+            Dict(
+                "if" => Dict("properties" => Dict("Protocol" => Dict("const" => "Rest"))),
+                "then" => Dict(
+                    "required" => [
+                        "InitialStateOfCharge",
+                        "Duration",
+                    ],
+                ),
+            ),
+            Dict(
+                "if" => Dict("properties" => Dict("Protocol" => Dict("const" => "Sequence"))),
+                "then" => Dict(
+                    "required" => [
+                        "InitialStateOfCharge",
+                        "Steps",
+                    ],
+                ),
+            ),
         ],
     )
     required = schema["required"]
@@ -619,13 +661,9 @@ function get_schema_simulation_settings(model_settings)
             "PositiveElectrodeCoatingGridPoints" => create_property(parameter_meta, "PositiveElectrodeCoatingGridPoints"),
             "PositiveElectrodeParticleGridPoints" => create_property(parameter_meta, "PositiveElectrodeParticleGridPoints"),
             "PositiveElectrodeCurrentCollectorGridPoints" => create_property(parameter_meta, "PositiveElectrodeCurrentCollectorGridPoints"),
-            "PositiveElectrodeCurrentCollectorTabWidthGridPoints" => create_property(parameter_meta, "PositiveElectrodeCurrentCollectorTabWidthGridPoints"),
-            "PositiveElectrodeCurrentCollectorTabLengthGridPoints" => create_property(parameter_meta, "PositiveElectrodeCurrentCollectorTabLengthGridPoints"),
             "NegativeElectrodeCoatingGridPoints" => create_property(parameter_meta, "NegativeElectrodeCoatingGridPoints"),
             "NegativeElectrodeParticleGridPoints" => create_property(parameter_meta, "NegativeElectrodeParticleGridPoints"),
             "NegativeElectrodeCurrentCollectorGridPoints" => create_property(parameter_meta, "NegativeElectrodeCurrentCollectorGridPoints"),
-            "NegativeElectrodeCurrentCollectorTabWidth" => create_property(parameter_meta, "NegativeElectrodeCurrentCollectorTabWidthGridPoints"),
-            "NegativeElectrodeCurrentCollectorTabLengthGridPoints" => create_property(parameter_meta, "NegativeElectrodeCurrentCollectorTabLengthGridPoints"),
             "SeparatorGridPoints" => create_property(parameter_meta, "SeparatorGridPoints"), "Grid" => Dict(
                 "type" => "array",
             ),
@@ -689,6 +727,7 @@ function get_schema_solver_settings()
                     "MinTimestep" => create_property(parameter_meta, "MinTimestep"),
                     "TimestepMaxIncrease" => create_property(parameter_meta, "TimestepMaxIncrease"),
                     "TimestepMaxDecrease" => create_property(parameter_meta, "TimestepMaxDecrease"),
+                    "MaxResidual" => create_property(parameter_meta, "MaxResidual"),
                     "MaxNonLinearIterations" => create_property(parameter_meta, "MaxNonLinearIterations"),
                     "MinNonLinearIterations" => create_property(parameter_meta, "MinNonLinearIterations"),
                     "FailureCutsTimesteps" => create_property(parameter_meta, "FailureCutsTimesteps"),
@@ -724,7 +763,7 @@ function get_schema_solver_settings()
                     "ASCIITerminal" => create_property(parameter_meta, "ASCIITerminal"),
                     "ID" => create_property(parameter_meta, "ID"),
                     "ProgressColor" => create_property(parameter_meta, "ProgressColor"),
-                    "progress_glyphs" => create_property(parameter_meta, "progress_glyphs"),
+                    "ProgressGlyphs" => create_property(parameter_meta, "ProgressGlyphs"),
                 ),
             ),
             "Output" => Dict(
@@ -735,7 +774,7 @@ function get_schema_solver_settings()
                     "OutputPath" => create_property(parameter_meta, "OutputPath"),
                     "InMemoryReports" => create_property(parameter_meta, "InMemoryReports"),
                     "ReportLevel" => create_property(parameter_meta, "ReportLevel"),
-                    "OutputSubstates" => create_property(parameter_meta, "OutputSubstates"),
+                    "ExpandSubstates" => create_property(parameter_meta, "ExpandSubstates"),
                 ),
             ),
         ),
@@ -754,14 +793,6 @@ function get_schema_solver_settings()
                 ),
                 "then" => Dict(
                     "properties" => Dict("LinearSolver" => Dict("required" => ["Verbosity", "MaxLinearIterations", "LinearTolerance"])),
-                ),
-            ),
-            Dict(
-                "if" => Dict(
-                    "properties" => Dict("LinearSolver" => Dict("properties" => Dict("Method" => Dict("const" => "UserDefined")))),
-                ),
-                "then" => Dict(
-                    "required" => Dict("LinearSolver" => Dict("required" => String[])),
                 ),
             ),
         ],

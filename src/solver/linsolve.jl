@@ -78,8 +78,15 @@ function modify_equation!(lsys, maps, tfac, context) #::Jutul.DefaultContext)
 
     (mass_index, charge_index, mass_cons_map, charge_cons_map) = maps
     vals = nonzeros(lsys.jac)
-    @. vals[mass_index] -= tfac * vals[charge_index]
-    return @. lsys.r[mass_cons_map] -= tfac * lsys.r[charge_cons_map]
+    r = lsys.r
+    # Loops instead of broadcasts: a broadcast over indexed copies or aliasing views allocates
+    for (i, j) in zip(mass_index, charge_index)
+        vals[i] -= tfac * vals[j]
+    end
+    for (i, j) in zip(mass_cons_map, charge_cons_map)
+        r[i] -= tfac * r[j]
+    end
+    return
 end
 
 function modify_equation!(lsys, mass_cons_map, charge_cons_map, tfac, nc, context::ParallelCSRContext)
@@ -155,28 +162,23 @@ function fix_control!(lsys, context::ParallelCSRContext)
 end
 
 function Jutul.post_update_linearized_system!(lsys, executor, storage, model::MultiModel{:IntercalationBattery})
-    context = first(model.models).context # NB hack to get context of mulitmodel
-    return if (true)
-        # fix linear system
+    # fix linear system
+    if isnothing(storage[:eq_maps].maps)
+        context = first(model.models).context # NB hack to get context of mulitmodel
         e_models = [:Electrolyte]
-        if isnothing(storage[:eq_maps].maps)
-            mass_cons_map = setup_subset_equation_map(model, storage, e_models, :mass_conservation)
-            #phi_map = setup_subset_residual_map(model, storage, e_models, :ElectricPotential)
-            charge_cons_map = setup_subset_equation_map(model, storage, e_models, :charge_conservation)
-            (mass_ind, charge_ind) = matrix_maps(lsys, mass_cons_map, charge_cons_map, context)
-            storage[:eq_maps].maps = (mass_ind = mass_ind, charge_ind = charge_ind, mass_cons_map = mass_cons_map, charge_cons_map = charge_cons_map)
-        end
-        #C_map = setup_subset_residual_map(model, storage, e_models, :ElectrolyteConcentration)
-        #Main.@infiltrate true
+        mass_cons_map = setup_subset_equation_map(model, storage, e_models, :mass_conservation)
+        #phi_map = setup_subset_residual_map(model, storage, e_models, :ElectricPotential)
+        charge_cons_map = setup_subset_equation_map(model, storage, e_models, :charge_conservation)
+        (mass_ind, charge_ind) = matrix_maps(lsys, mass_cons_map, charge_cons_map, context)
+        # The transference factor and the context are constant: kept with the maps, so that
+        # they are not looked up in the models at every linearization
         tfac = model[:Electrolyte].system[:transference] / BattMo.FARADAY_CONSTANT
-        modify_equation!(lsys, storage[:eq_maps].maps, tfac, context)
-        ## to control reduction ?
-        #Main.@infiltrate true
-
-        fix_control!(lsys, context)
-        #Main.@infiltrate true
-        #print("hei")
+        storage[:eq_maps].maps = (mass_ind = mass_ind, charge_ind = charge_ind, mass_cons_map = mass_cons_map, charge_cons_map = charge_cons_map, tfac = tfac, context = context)
     end
+    maps = storage[:eq_maps].maps
+    modify_equation!(lsys, maps, maps.tfac, maps.context)
+    ## to control reduction ?
+    return fix_control!(lsys, maps.context)
 end
 
 
@@ -262,7 +264,25 @@ function setup_subset_equation_map(multi_model::MultiModel, storage, model_label
 end
 
 
-function battery_linsolve(inputparams)
+"""
+    Jutul.select_linear_solver(model::MultiModel{:IntercalationBattery}; max_size = 1_000_000, kwarg...)
+
+Select the sparse direct solver of a battery model: KLU for P2D and UMFPACK (`LUSolver`) for P4D.
+The LU factors of a P2D Jacobian stay sparse, which suits KLU. The in-plane coupling of a P4D grid
+causes fill-in, which the multifrontal factorization of UMFPACK handles faster. Jutul also uses this
+method where it sets up a solver itself, as for the adjoint solves of a calibration.
+"""
+function Jutul.select_linear_solver(model::MultiModel{:IntercalationBattery}; max_size = 1_000_000, kwarg...)
+    # The electrolyte of a P2D model is a chain of cells, with one interior face fewer than cells.
+    electrolyte = model[:Electrolyte].domain
+    if number_of_faces(electrolyte) == number_of_cells(electrolyte) - 1
+        return KLUSolver(; max_size)
+    else
+        return LUSolver(; max_size)
+    end
+end
+
+function battery_linsolve(model, inputparams)
 
     set_default_input_params!(inputparams, ["Method"], "Direct")
 
@@ -271,17 +291,23 @@ function battery_linsolve(inputparams)
     if method == "Direct"
 
         set_default_input_params!(inputparams, ["MaxSize"], 1000000)
-        return LUSolver(; max_size = inputparams["MaxSize"])
+        return Jutul.select_linear_solver(model; max_size = inputparams["MaxSize"])
+
+    elseif method == "ParticleSchur"
+
+        set_default_input_params!(inputparams, ["LinearTolerance"], 1.0e-4)
+        set_default_input_params!(inputparams, ["MaxLinearIterations"], 50)
+        return ParticleSchurSolver(; tolerance = inputparams["LinearTolerance"], max_iterations = inputparams["MaxLinearIterations"])
 
     elseif method == "Iterative"
 
         solver = :fgmres
 
-        set_default_input_params!(inputparams, ["Tolerance"], 1.0e-7)
+        set_default_input_params!(inputparams, ["LinearTolerance"], 1.0e-7)
         set_default_input_params!(inputparams, ["MaxLinearIterations"], 50)
         set_default_input_params!(inputparams, ["Verbosity"], 0)
 
-        tolerance = inputparams["Tolerance"]
+        tolerance = inputparams["LinearTolerance"]
         atol = 1.0e-28
         max_iterations = inputparams["MaxLinearIterations"]
         verbosity = inputparams["Verbosity"]

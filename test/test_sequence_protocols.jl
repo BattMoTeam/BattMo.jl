@@ -1,0 +1,662 @@
+using BattMo
+using Jutul: report_timesteps
+using Test
+
+function control_voltage(output)
+    return [only(state[:Control][:ElectricPotential]) for state in output.jutul_output.states]
+end
+
+function control_current(output)
+    return [only(state[:Control][:Current]) for state in output.jutul_output.states]
+end
+
+function sequence_step_index(output)
+    return [state[:Control][:Controller].step_index for state in output.jutul_output.states]
+end
+
+function control_controller(output)
+    return [state[:Control][:Controller] for state in output.jutul_output.states]
+end
+
+@testset "Rest protocol" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    simulation_settings["TimeStepDuration"] = 50
+
+    model = LithiumIonBattery(; model_settings)
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Rest",
+            "InitialStateOfCharge" => 0.5,
+            "Duration" => 100.0,
+        )
+    )
+
+    output = solve(Simulation(model, cell_parameters, cycling_protocol; simulation_settings); info_level = -1)
+
+    @test output.time_series["Time"][end] > 0.0
+    @test all(abs.(output.time_series["Current"]) .< 1.0e-8)
+end
+
+@testset "Sequence Rest steps use global controller time and local step start time" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    delete!(model_settings, "RampUp")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    simulation_settings["TimeStepDuration"] = 10.0
+
+    model = LithiumIonBattery(; model_settings)
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Sequence",
+            "InitialStateOfCharge" => 0.5,
+            "Steps" => [
+                Dict("Protocol" => "Rest", "Duration" => 20.0),
+                Dict("Protocol" => "Rest", "Duration" => 30.0),
+                Dict("Protocol" => "Rest", "Duration" => 40.0),
+            ],
+        )
+    )
+
+    output = solve(
+        Simulation(model, cell_parameters, cycling_protocol; simulation_settings);
+        info_level = -1,
+        expand_substates = true,
+    )
+
+    controllers = control_controller(output)
+    step_index = sequence_step_index(output)
+    report_time = cumsum(report_timesteps(output.jutul_output.reports; ministeps = true))
+
+    @test length(controllers) == length(report_time)
+    # When the final sequence step completes, the controller advances once more:
+    # step_index == length(Steps) + 1 means "sequence complete".
+    @test sort(unique(step_index)) == [1, 2, 3, 4]
+
+    for k in 1:3
+        indices = findall(==(k), step_index)
+        @test !isempty(indices)
+        if !isempty(indices)
+            step_start = sum(cycling_protocol["Steps"][i]["Duration"] for i in 1:(k - 1); init = 0.0)
+            @test all(controller -> isapprox(controller.step_start_time, step_start; atol = 1.0e-12, rtol = 0.0), controllers[indices])
+            @test isapprox(controllers[indices[end]].time, report_time[indices[end]]; atol = 1.0e-12, rtol = 0.0)
+            @test controllers[indices[end]].time - controllers[indices[end]].step_start_time <= cycling_protocol["Steps"][k]["Duration"] + 1.0e-12
+        end
+    end
+
+    terminal = findall(==(4), step_index)
+    @test !isempty(terminal)
+    if !isempty(terminal)
+        sequence_duration = sum(step["Duration"] for step in cycling_protocol["Steps"])
+        @test all(controller -> isapprox(controller.time, sequence_duration; atol = 1.0e-12, rtol = 0.0), controllers[terminal])
+    end
+end
+
+@testset "Sequence Rest advances when convergence is checked before solve" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    simulation_settings["TimeStepDuration"] = 50.0
+    simulation_settings["RampUpSteps"] = 5
+
+    solver_settings = load_solver_settings(; from_default_set = "direct")
+    solver_settings["NonLinearSolver"]["CheckBeforeSolve"] = true
+    solver_settings["NonLinearSolver"]["AlwaysUpdateSecondary"] = true
+
+    model = LithiumIonBattery(; model_settings)
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Sequence",
+            "InitialStateOfCharge" => 0.99,
+            "Steps" => [
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "discharging",
+                    "DRate" => 0.1,
+                    "TotalNumberOfCycles" => 0,
+                    "LowerVoltageLimit" => 4.0,
+                    "UpperVoltageLimit" => 4.2,
+                ),
+                Dict("Protocol" => "Rest", "Duration" => 600.0),
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "charging",
+                    "CRate" => 0.1,
+                    "TotalNumberOfCycles" => 0,
+                    "LowerVoltageLimit" => 3.0,
+                    "UpperVoltageLimit" => 4.1,
+                ),
+            ],
+        )
+    )
+
+    output = solve(
+        Simulation(model, cell_parameters, cycling_protocol; simulation_settings);
+        solver_settings,
+        info_level = -1,
+        expand_substates = true,
+    )
+
+    controllers = control_controller(output)
+    step_index = sequence_step_index(output)
+    report_time = cumsum(report_timesteps(output.jutul_output.reports; ministeps = true))
+
+    # Motivation: during a rest step, CheckBeforeSolve can accept a timestep
+    # without solving because the system is already converged. The sequence
+    # controller must still update global time on that accepted timestep;
+    # otherwise the rest duration is never reached and later steps are skipped.
+    @test 3 in step_index
+    @test issorted([controller.time for controller in controllers])
+    @test controllers[end].time > cycling_protocol["Steps"][2]["Duration"]
+
+    rest = findall(==(2), step_index)
+    charge = findall(==(3), step_index)
+    @test !isempty(rest)
+    @test !isempty(charge)
+    if !isempty(rest) && !isempty(charge)
+        rest_start = controllers[rest[1]].step_start_time
+        rest_duration = cycling_protocol["Steps"][2]["Duration"]
+        # The final stored rest state can be the state immediately before the
+        # transition. The first charge state records the global time at which
+        # the rest step completed in step_start_time.
+        @test isapprox(controllers[charge[1]].step_start_time, rest_start + rest_duration; atol = 1.0e-12, rtol = 0.0)
+    end
+end
+
+@testset "Sequence protocol with CC and Rest steps" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    simulation_settings["TimeStepDuration"] = 10
+
+    model = LithiumIonBattery(; model_settings)
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Sequence",
+            "InitialStateOfCharge" => 0.99,
+            "Steps" => [
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "discharging",
+                    "DRate" => 0.1,
+                    "TotalNumberOfCycles" => 0,
+                    "LowerVoltageLimit" => 4.0,
+                    "UpperVoltageLimit" => 4.1,
+                ),
+                Dict(
+                    "Protocol" => "Rest",
+                    "Duration" => 20.0,
+                ),
+            ],
+        )
+    )
+
+    output = solve(Simulation(model, cell_parameters, cycling_protocol; simulation_settings); info_level = -1)
+    current = output.time_series["Current"]
+
+    @test any(current .> 0.1)
+    @test first(current) < maximum(current)
+    @test any(abs.(current) .< 1.0e-8)
+end
+
+@testset "Sequence protocol RateCapacity overrides C-rate conversion" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    delete!(model_settings, "RampUp")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+
+    model = LithiumIonBattery(; model_settings)
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Sequence",
+            "InitialStateOfCharge" => 0.5,
+            "RateCapacity" => 3.0,
+            "Steps" => [
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "discharging",
+                    "DRate" => 0.5,
+                    "TotalNumberOfCycles" => 0,
+                    "LowerVoltageLimit" => 3.0,
+                    "UpperVoltageLimit" => 4.2,
+                ),
+                Dict(
+                    "Protocol" => "CCCV",
+                    "InitialControl" => "charging",
+                    "CRate" => 2.0,
+                    "DRate" => 0.25,
+                    "TotalNumberOfCycles" => 1,
+                    "LowerVoltageLimit" => 3.0,
+                    "UpperVoltageLimit" => 4.2,
+                    "CurrentChangeLimit" => 1.0e-4,
+                    "VoltageChangeLimit" => 1.0e-4,
+                ),
+            ],
+        )
+    )
+
+    sim = Simulation(model, cell_parameters, cycling_protocol; simulation_settings)
+    sequence_policy = sim.model.multimodel[:Control].system.policy
+    cc_policy = BattMo.sequence_step_policy(sequence_policy.steps[1])
+    cccv_policy = BattMo.sequence_step_policy(sequence_policy.steps[2])
+
+    @test isapprox(cc_policy.ImaxDischarge, 1.5)
+    @test isapprox(cccv_policy.ImaxDischarge, 0.75)
+    @test isapprox(cccv_policy.ImaxCharge, 6.0)
+    @test isapprox(only(sim.parameters[:Control][:ImaxDischarge]), 1.5)
+    @test isapprox(only(sim.parameters[:Control][:ImaxCharge]), 6.0)
+end
+
+@testset "Sequence protocol advances through CC discharge Rest and CC charge" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    delete!(model_settings, "RampUp")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    simulation_settings["TimeStepDuration"] = 20.0
+
+    model = LithiumIonBattery(; model_settings)
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Sequence",
+            "InitialStateOfCharge" => 1.0,
+            "Steps" => [
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "discharging",
+                    "DRate" => 1.0,
+                    "TotalNumberOfCycles" => 0,
+                    "LowerVoltageLimit" => 3.0,
+                    "UpperVoltageLimit" => 4.2,
+                ),
+                Dict(
+                    "Protocol" => "Rest",
+                    "Duration" => 120.0,
+                ),
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "charging",
+                    "CRate" => 1.0,
+                    "TotalNumberOfCycles" => 0,
+                    "LowerVoltageLimit" => 3.0,
+                    "UpperVoltageLimit" => 3.8,
+                ),
+            ],
+        )
+    )
+
+    output = solve(
+        Simulation(model, cell_parameters, cycling_protocol; simulation_settings);
+        info_level = -1,
+        expand_substates = true,
+    )
+
+    voltage = control_voltage(output)
+    current = control_current(output)
+    step_index = sequence_step_index(output)
+
+    discharge = findall(==(1), step_index)
+    rest = findall(==(2), step_index)
+    charge = findall(==(3), step_index)
+
+    @test !isempty(discharge)
+    @test !isempty(rest)
+    @test length(rest) > 2
+    @test !isempty(charge)
+
+    if !isempty(discharge)
+        @test voltage[last(discharge)] < voltage[first(discharge)]
+        @test all(current[discharge] .> 0.0)
+    end
+    if length(rest) > 2
+        rest_tail = rest[cld(length(rest), 2):end]
+        @test all(abs.(current[rest_tail]) .< 1.0e-8)
+        @test maximum(voltage[rest_tail]) - minimum(voltage[rest_tail]) < 0.05
+    end
+    if !isempty(charge)
+        @test voltage[last(charge)] > voltage[first(charge)]
+        println("current during charge: ", current[charge])
+        @test all(current[charge[2:end]] .< 0.0)
+    end
+end
+
+@testset "Sequence protocol applies ramp-up at each current-controlled step" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    simulation_settings["TimeStepDuration"] = 50.0
+    simulation_settings["RampUpSteps"] = 3
+
+    model = LithiumIonBattery(; model_settings)
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Sequence",
+            "InitialStateOfCharge" => 0.5,
+            "Steps" => [
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "discharging",
+                    "DRate" => 0.1,
+                    "TotalNumberOfCycles" => 0,
+                    "LowerVoltageLimit" => 3.9,
+                    "UpperVoltageLimit" => 4.1,
+                ),
+                Dict(
+                    "Protocol" => "Rest",
+                    "Duration" => 20.0,
+                ),
+                Dict(
+                    "Protocol" => "CCCV",
+                    "InitialControl" => "charging",
+                    "CRate" => 1.0,
+                    "DRate" => 1.0,
+                    "TotalNumberOfCycles" => 1,
+                    "LowerVoltageLimit" => 3.0,
+                    "UpperVoltageLimit" => 4.0,
+                    "CurrentChangeLimit" => 1.0e-4,
+                    "VoltageChangeLimit" => 1.0e-4,
+                ),
+            ],
+        )
+    )
+
+    sim = Simulation(model, cell_parameters, cycling_protocol; simulation_settings)
+    sequence_policy = sim.model.multimodel[:Control].system.policy
+    cc_policy = BattMo.sequence_step_policy(sequence_policy.steps[1])
+    rest_policy = BattMo.sequence_step_policy(sequence_policy.steps[2])
+    cccv_policy = BattMo.sequence_step_policy(sequence_policy.steps[3])
+
+    @test !ismissing(cc_policy.current_function)
+    @test !ismissing(cccv_policy.current_function)
+    @test cc_policy.current_function(0.0) == 0.0
+    @test cccv_policy.current_function(0.0) == 0.0
+    @test cc_policy.current_function(simulation_settings["RampUpTime"]) ≈ cc_policy.ImaxDischarge
+    @test cccv_policy.current_function(simulation_settings["RampUpTime"]) ≈ cccv_policy.ImaxCharge
+
+    ramp_timesteps = BattMo.compute_rampup_timesteps(
+        1.1 * BattMo.Constants().hour / cycling_protocol["Steps"][1]["DRate"],
+        simulation_settings["TimeStepDuration"],
+        simulation_settings["RampUpSteps"],
+    )
+    rest_ramp_timesteps = BattMo.compute_rampup_timesteps(
+        cycling_protocol["Steps"][2]["Duration"],
+        simulation_settings["TimeStepDuration"],
+        simulation_settings["RampUpSteps"],
+    )
+    rest_index = length(ramp_timesteps) + 1
+    next_step_index = rest_index + length(rest_ramp_timesteps)
+
+    @test sim.time_steps[rest_index:(rest_index + simulation_settings["RampUpSteps"] - 1)] == rest_ramp_timesteps[1:simulation_settings["RampUpSteps"]]
+    @test sim.time_steps[next_step_index:(next_step_index + simulation_settings["RampUpSteps"] - 1)] == ramp_timesteps[1:simulation_settings["RampUpSteps"]]
+end
+
+@testset "Sequence transition ramp is controlled by RampUp model setting" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    RampUp_setting = model_settings["RampUp"]
+    delete!(model_settings, "RampUp")
+    model_settings["Rampup"] = RampUp_setting
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    simulation_settings["TimeStepDuration"] = 10.0
+    simulation_settings["RampUpTime"] = 10.0
+    simulation_settings["RampUpSteps"] = 3
+
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Sequence",
+            "InitialStateOfCharge" => 0.99,
+            "Steps" => [
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "discharging",
+                    "DRate" => 0.1,
+                    "TotalNumberOfCycles" => 0,
+                    "LowerVoltageLimit" => 4.0,
+                    "UpperVoltageLimit" => 4.1,
+                ),
+                Dict(
+                    "Protocol" => "Rest",
+                    "Duration" => 20.0,
+                ),
+            ],
+        )
+    )
+
+    model = LithiumIonBattery(; model_settings)
+    output = solve(Simulation(model, cell_parameters, cycling_protocol; simulation_settings); info_level = -1)
+    raw_states = output.jutul_output.states
+    step_index = [state[:Control][:Controller].step_index for state in raw_states]
+    transition_index = findfirst(i -> step_index[i - 1] == 1 && step_index[i] == 2, 2:length(step_index))
+    current = output.time_series["Current"]
+
+    @test transition_index !== nothing
+    ramp_window = current[transition_index:min(end, transition_index + simulation_settings["RampUpSteps"] + 1)]
+    @test any(0.0 .< ramp_window .< current[transition_index - 1])
+    @test any(abs.(current[transition_index:end]) .< 1.0e-8)
+
+    model_settings_without_ramp = load_model_settings(; from_default_set = "p2d")
+    delete!(model_settings_without_ramp, "RampUp")
+    model_without_ramp = LithiumIonBattery(; model_settings = model_settings_without_ramp)
+    sim_without_ramp = Simulation(model_without_ramp, cell_parameters, cycling_protocol; simulation_settings)
+
+    @test !sim_without_ramp.model.multimodel[:Control].system.policy.use_ramp_up
+end
+
+@testset "Sequence steps with a duration" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    solver_settings = load_solver_settings(; from_default_set = "direct")
+    solver_settings["NonLinearSolver"]["MaxTimestep"] = 60.0
+    model = LithiumIonBattery(; model_settings)
+
+    function run_steps(steps; initial_soc)
+        protocol = CyclingProtocol(Dict("Protocol" => "Sequence", "InitialStateOfCharge" => initial_soc, "Steps" => steps))
+        output = solve(Simulation(model, cell_parameters, protocol; simulation_settings); solver_settings, info_level = -1, expand_substates = true)
+        controllers = control_controller(output)
+        step_start(k) = controllers[findfirst(==(k), sequence_step_index(output))].step_start_time
+        return (; step_start, voltage = control_voltage(output), step_index = sequence_step_index(output))
+    end
+    rest = Dict("Protocol" => "Rest", "Duration" => 300.0)
+
+    # A step of zero duration would still take a full time step.
+    zero_rest = CyclingProtocol(Dict("Protocol" => "Sequence", "InitialStateOfCharge" => 0.5, "Steps" => [Dict("Protocol" => "Rest", "Duration" => 0.0)]))
+    @test_throws ErrorException Simulation(model, cell_parameters, zero_rest; simulation_settings)
+
+    # A CC discharge with a duration longer than it takes to reach its voltage limit ends at the limit, with a warning.
+    limit = 3.5
+    cc = Dict(
+        "Protocol" => "CC",
+        "InitialControl" => "discharging",
+        "DRate" => 1.0,
+        "LowerVoltageLimit" => limit,
+        "UpperVoltageLimit" => 4.2,
+        "Duration" => 3600.0,
+    )
+    result = @test_logs (:warn, r"reached its voltage limit") match_mode = :any run_steps([cc, rest]; initial_soc = 0.5)
+    @test result.step_start(2) - result.step_start(1) < 3600.0
+    @test isapprox(result.voltage[findfirst(==(2), result.step_index)], limit; rtol = 1.0e-3)
+
+    # A CCCV charge with a duration shorter than its CC phase ends at the duration.
+    cccv = Dict(
+        "Protocol" => "CCCV",
+        "InitialControl" => "charging",
+        "CRate" => 1.0,
+        "DRate" => 1.0,
+        "LowerVoltageLimit" => 3.0,
+        "UpperVoltageLimit" => 4.1,
+        "CurrentChangeLimit" => 1.0e-4,
+        "VoltageChangeLimit" => 1.0e-4,
+        "Duration" => 600.0,
+    )
+    result = run_steps([cccv, rest]; initial_soc = 0.3)
+    @test isapprox(result.step_start(2) - result.step_start(1), 600.0; atol = 1.0e-3)
+    @test result.voltage[findfirst(==(2), result.step_index)] < 4.1
+end
+
+@testset "Sequence CC step ends within its VoltageTolerance band" begin
+    # A 1C discharge to an empty electrode with long time steps: the voltage falls by tens of mV per time step near
+    # the end, so a time step must end within a band around the limit; a wider band makes that possible.
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    solver_settings = load_solver_settings(; from_default_set = "direct")
+    solver_settings["NonLinearSolver"]["MaxTimestep"] = 120.0
+    model = LithiumIonBattery(; model_settings)
+
+    tolerance = 1.0e-2
+    limit = 3.0
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Sequence",
+            "InitialStateOfCharge" => 0.9,
+            "Steps" => [
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "discharging",
+                    "DRate" => 1.0,
+                    "LowerVoltageLimit" => limit,
+                    "UpperVoltageLimit" => 4.2,
+                    "VoltageTolerance" => tolerance,
+                ),
+                # Longer than a report step, so that the report step with the end of the discharge is stored.
+                Dict("Protocol" => "Rest", "Duration" => 1800.0),
+            ],
+        )
+    )
+
+    output = solve(
+        Simulation(model, cell_parameters, cycling_protocol; simulation_settings, time_steps = fill(900.0, 8));
+        solver_settings,
+        info_level = -1,
+        expand_substates = true,
+    )
+
+    step_index = sequence_step_index(output)
+    voltage = control_voltage(output)
+    discharge_end = findfirst(==(2), step_index)
+    @test !isnothing(discharge_end)
+    if !isnothing(discharge_end)
+        @test limit * (1 - tolerance) <= voltage[discharge_end] <= limit
+    end
+end
+
+@testset "Sequence cycle with a charge-only CCCV step and a fixed-charge CC step" begin
+    # One cycle of the kind used for SoC-window cycling: CC-CV charge to a voltage until a current cutoff, rest,
+    # discharge of a fixed charge (a CC step with a duration), rest.
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    solver_settings = load_solver_settings(; from_default_set = "direct")
+    solver_settings["NonLinearSolver"]["MaxTimestep"] = 30.0
+    model = LithiumIonBattery(; model_settings)
+
+    capacity = 5.0
+    cutoff = capacity / 20
+    discharge_rate = 1.0
+    discharge_duration = 600.0
+    rests = (300.0, 400.0)
+    cycling_protocol = CyclingProtocol(
+        Dict(
+            "Protocol" => "Sequence",
+            "InitialStateOfCharge" => 0.3,
+            "RateCapacity" => capacity,
+            "Steps" => [
+                Dict(
+                    "Protocol" => "CCCV",
+                    "InitialControl" => "charging",
+                    "CRate" => 1.0,
+                    "DRate" => discharge_rate,
+                    "LowerVoltageLimit" => 3.0,
+                    "UpperVoltageLimit" => 3.9,
+                    "CurrentChangeLimit" => 1.0e-4,
+                    "VoltageChangeLimit" => 1.0e-4,
+                    "CVCurrentCutoff" => cutoff,
+                    "EndAfterConstantVoltage" => true,
+                ),
+                Dict("Protocol" => "Rest", "Duration" => rests[1]),
+                Dict(
+                    "Protocol" => "CC",
+                    "InitialControl" => "discharging",
+                    "DRate" => discharge_rate,
+                    "LowerVoltageLimit" => 2.5,
+                    "UpperVoltageLimit" => 4.2,
+                    "Duration" => discharge_duration,
+                ),
+                Dict("Protocol" => "Rest", "Duration" => rests[2]),
+            ],
+        )
+    )
+
+    sim = Simulation(model, cell_parameters, cycling_protocol; simulation_settings)
+    output = solve(sim; solver_settings, info_level = -1, expand_substates = true)
+
+    controllers = control_controller(output)
+    step_index = sequence_step_index(output)
+    time = [controller.time for controller in controllers]
+    current = control_current(output)
+    voltage = control_voltage(output)
+    @test step_index[end] == 5
+
+    # The state in which a step's end condition is met already carries the next step index, so step k ends at the
+    # first state of step k + 1.
+    first_state(k) = findfirst(==(k), step_index)
+
+    # The charge ends in its CV phase at the cutoff, without a switch to discharge.
+    charge_end = first_state(2)
+    @test all(current[1:charge_end] .<= 1.0e-10)
+    @test isapprox(voltage[charge_end], 3.9; rtol = 1.0e-3)
+    @test isapprox(-current[charge_end], cutoff; rtol = 1.0e-2)
+
+    # The step ends once the CV current is within the band around the cutoff in which the policy would switch to
+    # discharge in the next time step, so that it never does.
+    charge_step = sim.model.multimodel[:Control].system.policy.steps[1]
+    cv_controller = controllers[charge_end - 1]
+    @test cv_controller.ctrlType == BattMo.cv_charge2
+    cv_state(I) = (Current = [-I], ElectricPotential = [3.9], Controller = cv_controller)
+    @test BattMo.sequence_step_complete(charge_step, cv_controller, cv_state(1.005 * cutoff))
+    @test !BattMo.sequence_step_complete(charge_step, cv_controller, cv_state(1.02 * cutoff))
+
+    # Rest and discharge steps last their durations.
+    step_start(k) = controllers[first_state(k)].step_start_time
+    @test isapprox(step_start(3) - step_start(2), rests[1]; atol = 1.0e-3)
+    @test isapprox(step_start(4) - step_start(3), discharge_duration; atol = 1.0e-3)
+    @test isapprox(step_start(5) - step_start(4), rests[2]; atol = 1.0e-3)
+    @test isapprox(time[end], step_start(5); atol = 1.0e-3)
+
+    # The discharge passes a fixed charge. The ramp at its start is given back at the start of the next rest. The
+    # current of each implicit time step is its end value, so the charge is a sum, not a trapezoidal integral.
+    passed = sum(current[i] * (time[i] - time[i - 1]) for i in (charge_end + 1):length(time))
+    @test isapprox(passed, discharge_rate * capacity * discharge_duration; rtol = 1.0e-4)
+end
+
+@testset "Sequence CCCV step rejects invalid input" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model_settings = load_model_settings(; from_default_set = "p2d")
+    simulation_settings = load_simulation_settings(; from_default_set = "p2d")
+    model = LithiumIonBattery(; model_settings)
+
+    function cccv_simulation(changes)
+        step = Dict(
+            "Protocol" => "CCCV",
+            "InitialControl" => "charging",
+            "CRate" => 1.0,
+            "DRate" => 1.0,
+            "LowerVoltageLimit" => 3.0,
+            "UpperVoltageLimit" => 3.9,
+            "CurrentChangeLimit" => 1.0e-4,
+            "VoltageChangeLimit" => 1.0e-4,
+            "CVCurrentCutoff" => 0.25,
+            "EndAfterConstantVoltage" => true,
+        )
+        merge!(step, changes)
+        protocol = CyclingProtocol(Dict("Protocol" => "Sequence", "InitialStateOfCharge" => 0.7, "Steps" => [step]))
+        return Simulation(model, cell_parameters, protocol; simulation_settings)
+    end
+
+    @test cccv_simulation(Dict()) isa Simulation
+    # A CCCV step that starts with a discharge is in its discharge phase from the start, so it would end after its
+    # first time step.
+    @test_throws ErrorException cccv_simulation(Dict("InitialControl" => "discharging"))
+    @test_throws ErrorException cccv_simulation(Dict("CVCurrentCutoff" => nothing))
+end

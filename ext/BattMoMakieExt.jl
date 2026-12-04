@@ -120,8 +120,8 @@ function BattMo.plot_cell_curves_impl(cell_parameters::CellParameters; new_windo
         col = (i - 1) % ncols
 
         y = Float64[]
-        T_val = 298.15
-        refT_val = 298.15
+        refT_val = get(cell_parameters.all["Cell"], "ReferenceTemperature", BattMo.DEFAULT_REFERENCE_TEMPERATURE)
+        T_val = refT_val
 
         if isa(val, AbstractString) && haskey(param_map, param_path)
             quantity = last_key(param_path)
@@ -496,7 +496,7 @@ function BattMo.plot_output_impl(
 end
 
 
-function BattMo.plot_dashboard_impl(output; plot_type = "simple", new_window = true)
+function BattMo.plot_dashboard_impl(output; plot_type = "simple", new_window = true, titlestr = "")
 
     time_series = output.time_series
     t = time_series["Time"] / si_unit("hour")
@@ -507,7 +507,10 @@ function BattMo.plot_dashboard_impl(output; plot_type = "simple", new_window = t
         fig = Figure(size = (1200, 1000))
         grid = fig[1, 1] = GridLayout()
 
-        Label(grid[0, 1:3], "Simple Dashboard", fontsize = 24, halign = :center)
+        if isempty(titlestr)
+            titlestr = "Simple Dashboard"
+        end
+        Label(grid[0, 1:3], titlestr, fontsize = 24, halign = :center)
 
         ax_current = Axis(grid[1, 1:3], title = "Current  /  A")
         ax_current.xlabel = "Time  /  h"
@@ -540,7 +543,10 @@ function BattMo.plot_dashboard_impl(output; plot_type = "simple", new_window = t
         fig = Figure(size = (1200, 1000))
         grid = fig[1, 1] = GridLayout()
 
-        Label(grid[0, 1:3], "Line Dashboard", fontsize = 24, halign = :center)
+        if isempty(titlestr)
+            titlestr = "Line Dashboard"
+        end
+        Label(grid[0, 1:3], titlestr, fontsize = 24, halign = :center)
 
         ax_current = Axis(grid[1, 1:3], title = "Current  /  A")
         ax_current.xlabel = "Time  /  h"
@@ -608,7 +614,10 @@ function BattMo.plot_dashboard_impl(output; plot_type = "simple", new_window = t
         fig = Figure(size = (1200, 1000))
         grid = fig[1, 1] = GridLayout()
 
-        Label(grid[0, 1:3], "Contour Dashboard", fontsize = 24, halign = :center)
+        if isempty(titlestr)
+            titlestr = "Contour Dashboard"
+        end
+        Label(grid[0, 1:3], titlestr, fontsize = 24, halign = :center)
 
         ax_current = Axis(grid[1, 1:3], title = "Current  /  A")
         ax_current.xlabel = "Time  /  h"
@@ -946,19 +955,17 @@ function BattMo.plot_thermal_source_contributions_impl(
     # Accumulate each contribution in time (trapezoidal rule).
     accumulated = Dict{Symbol, Vector{Float64}}()
     for label in labels
-        p = contributions[label]
-        e = zeros(Float64, nt)
-        for i in 2:nt
-            dt = time[i] - time[i - 1]
-            e[i] = e[i - 1] + 0.5 * (p[i] + p[i - 1]) * dt
+        if nt < 2
+            accumulated[label] = zeros(Float64, nt)
+        else
+            accumulated[label] = BattMo.cumtrapz(time, contributions[label])
         end
-        accumulated[label] = e
     end
 
-    total_accumulated = zeros(Float64, nt)
-    for i in 2:nt
-        dt = time[i] - time[i - 1]
-        total_accumulated[i] = total_accumulated[i - 1] + 0.5 * (total_trace[i] + total_trace[i - 1]) * dt
+    if nt < 2
+        total_accumulated = zeros(Float64, nt)
+    else
+        total_accumulated = BattMo.cumtrapz(time, total_trace)
     end
 
     fig = Figure(size = (1400, 850))

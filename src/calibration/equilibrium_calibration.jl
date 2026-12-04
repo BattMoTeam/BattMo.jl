@@ -131,7 +131,7 @@ function equilibrium_active_material_volume(cell_parameters, electrode)
     coating = electrode_parameters["Coating"]
     cell = cell_parameters["Cell"]
     if haskey(cell, "ElectrodeGeometricSurfaceArea")
-        area = cell["ElectrodeGeometricSurfaceArea"]
+        area = compute_total_electrode_area(cell_parameters)
     else
         throw(ArgumentError("Only 1D geometry is currently supported for equilibrium calibration."))
     end
@@ -301,7 +301,7 @@ function solve(
     x = u_to_x(u)
     eqc.Xopt = copy(x)
     eqc.history = history
-    jutul_message("Calibration", "Equilibrium calibration finished with (unweighted) RMSE $value V.", color = :green)
+    jutul_message("Calibration", "Equilibrium calibration finished with (unweighted) RMSE $value Vs^0.5.", color = :green)
     return x
 end
 

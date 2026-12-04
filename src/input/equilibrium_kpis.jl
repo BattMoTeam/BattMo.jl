@@ -13,6 +13,8 @@ export
     compute_np_ratio,
     compute_cell_theoretical_capacity,
     compute_cell_volume,
+    compute_number_of_electrode_pairs,
+    compute_total_electrode_area,
     get_equilibrium_kpis,
     compute_equilibrium_energy
 
@@ -47,7 +49,7 @@ end
 # Cell Mass calculations
 #########################################
 
-function _cell_layer_multipliers(params::CellParameters)
+function _cell_layer_multipliers(params)
     n_layers = get(params["Cell"], "NumberOfLayersInParallel", 1)
     double_coated = get(params["Cell"], "DoubleCoatedElectrodes", false)
     coating_multiplier = double_coated ? 2 : 1
@@ -56,6 +58,29 @@ function _cell_layer_multipliers(params::CellParameters)
         extra_ne = params["Cell"]["CloseOffWithNegativeElectrode"]
     end
     return n_layers, coating_multiplier, extra_ne
+end
+
+"""
+	compute_number_of_electrode_pairs(params)
+
+Number of facing positive/negative electrode coating pairs in the cell, which equals the number of separators.
+For single coated electrodes this is `NumberOfLayersInParallel`. For double coated electrodes it is
+`2 * NumberOfLayersInParallel - 1`, plus one if the stack is closed off with an extra negative electrode
+(`CloseOffWithNegativeElectrode`), since the outer coatings of the stack do not face a counter electrode.
+"""
+function compute_number_of_electrode_pairs(params)
+    n_layers, coating_multiplier, extra_ne = _cell_layer_multipliers(params)
+    return coating_multiplier == 2 ? 2 * n_layers - 1 + (extra_ne ? 1 : 0) : n_layers
+end
+
+"""
+	compute_total_electrode_area(params)
+
+Total electrode area of the cell. `ElectrodeGeometricSurfaceArea` is the area of a single electrode
+layer (plate), so the total area is that area times the number of electrode pairs.
+"""
+function compute_total_electrode_area(params)
+    return params["Cell"]["ElectrodeGeometricSurfaceArea"] * compute_number_of_electrode_pairs(params)
 end
 
 function compute_electrode_coating_mass(params::CellParameters, electrode::String)
@@ -100,8 +125,7 @@ function compute_separator_mass(params::CellParameters)
     density = params["Separator"]["Density"]
     thickness = params["Separator"]["Thickness"]
     porosity = params["Separator"]["Porosity"]
-    n_layers, coating_multiplier, extra_ne = _cell_layer_multipliers(params)
-    n_sep = coating_multiplier == 2 ? 2 * n_layers - 1 + (extra_ne ? 1 : 0) : n_layers
+    n_sep = compute_number_of_electrode_pairs(params)
     return thickness * area * (1 - porosity) * density * n_sep
 end
 
@@ -129,7 +153,7 @@ function compute_electrolyte_mass(params::CellParameters)
     electrolyte_density = params["Electrolyte"]["Density"]
     cell_area = params["Cell"]["ElectrodeGeometricSurfaceArea"]
     n_layers, coating_multiplier, extra_ne = _cell_layer_multipliers(params)
-    n_sep = coating_multiplier == 2 ? 2 * n_layers - 1 + (extra_ne ? 1 : 0) : n_layers
+    n_sep = compute_number_of_electrode_pairs(params)
 
     #separator (sep)
     sep_porosity = params["Separator"]["Porosity"]
@@ -346,16 +370,17 @@ function compute_cell_theoretical_capacity(params::CellParameters)
 end
 
 """
-	compute_equilibrium_energy(params::Dict; Npts=1000)
+	compute_equilibrium_energy(params::CellParameters; Npts=1000)
 
-Compute the average open-circuit voltage and equilibrium energy [Wh]
-for a Li-ion cell parameter set (e.g., Chen2020) using trapezoidal integration.
+Compute the equilibrium energy [Wh] of a cell parameter set (e.g., Chen2020): the
+theoretical capacity times the open-circuit cell voltage averaged over SOC 0 → 1,
+integrated with the trapezoidal rule at the reference temperature 298.15 K.
 
 Arguments:
-- params : Dict containing 'PositiveElectrode', 'NegativeElectrode', and 'Cell' fields
+- params : CellParameters containing 'PositiveElectrode', 'NegativeElectrode', and 'Cell' fields
 - Npts   : number of SOC points (default 1000)
 
-Returns: (Vavg, E_Wh)
+Returns: E_Wh
 """
 function compute_equilibrium_energy(params::CellParameters; Npts::Int = 1000)
     # === Retrieve cell info ===
@@ -365,20 +390,23 @@ function compute_equilibrium_energy(params::CellParameters; Npts::Int = 1000)
     neg = params["NegativeElectrode"]["ActiveMaterial"]
     θn_SOC0 = neg["StoichiometricCoefficientAtSOC0"]
     θn_SOC100 = neg["StoichiometricCoefficientAtSOC100"]
-    Un_expr = neg["OpenCircuitPotential"]
     c_n_max = neg["MaximumConcentration"]
 
     # === Positive electrode ===
     pos = params["PositiveElectrode"]["ActiveMaterial"]
     θp_SOC0 = pos["StoichiometricCoefficientAtSOC0"]
     θp_SOC100 = pos["StoichiometricCoefficientAtSOC100"]
-    Up_expr = pos["OpenCircuitPotential"]
     c_p_max = pos["MaximumConcentration"]
 
-
-    # === Build OCP functions from the stored expressions ===
-    Un = build_function(Un_expr)
-    Up = build_function(Up_expr)
+    # === OCP functions ===
+    # Shared with the equilibrium calibration: handles string expressions, function names
+    # (resolved relative to the parameter file) and tabulated data, and calls each with
+    # the right signature (f(c, T, refT, cmax), or f(θ) for tabulated data).
+    Un = setup_equilibrium_ocp(params, "NegativeElectrode")
+    Up = setup_equilibrium_ocp(params, "PositiveElectrode")
+    if Un.type == :constant || Up.type == :constant
+        error("Open circuit potential should not be constant.")
+    end
 
     # === Stoichiometry mappings ===
     θn(soc) = θn_SOC0 + (θn_SOC100 - θn_SOC0) * soc
@@ -387,50 +415,19 @@ function compute_equilibrium_energy(params::CellParameters; Npts::Int = 1000)
     # === Cell OCV function ===
     Tref = 298.15
 
-    Vcell(soc) = Up(θp(soc) * c_p_max, Tref, c_p_max, Tref) - Un(θn(soc) * c_n_max, Tref, c_n_max, Tref)
+    Vcell(soc) = evaluate_equilibrium_ocp(Up, θp(soc), c_p_max, Tref) - evaluate_equilibrium_ocp(Un, θn(soc), c_n_max, Tref)
 
     # === Numerical integration (trapezoidal rule) ===
     socs = range(0.0, 1.0, length = Npts)
     Vvals = [Vcell(s) for s in socs]
 
-    dSOC = step(socs)
-    integral = sum((Vvals[i] + Vvals[i + 1]) / 2 * dSOC for i in 1:(Npts - 1))
+    if length(socs) < 2
+        integral = zero(C)
+    else
+        integral = trapz(socs, Vvals)
+    end
 
     E_Wh = integral * C
 
     return E_Wh
-end
-
-function build_function(ocp)
-
-    if isa(ocp, Real)
-        error("Open circuit potential should not be constant.")
-
-    elseif isa(ocp, String)
-        ocp_exp = ocp
-        exp = setup_ocp_evaluation_expression_from_string(ocp_exp)
-        ocp_fun = @RuntimeGeneratedFunction(exp)
-
-
-    elseif haskey(ocp, "FunctionName")
-
-        funcname = ocp["FunctionName"]
-
-        if haskey(ocp, "FilePath")
-            rawpath = ocp["FilePath"]
-            funcpath = joinpath(base_path, normalize_path(rawpath))
-        else
-            funcpath = nothing
-        end
-
-        ocp_fun = setup_function_from_function_name(funcname; file_path = funcpath)
-
-
-    else
-        data_x = ocp["x"]
-        data_y = ocp["y"]
-        ocp_fun = get_1d_interpolator(data_x, data_y, cap_endpoints = false)
-
-    end
-    return ocp_fun
 end

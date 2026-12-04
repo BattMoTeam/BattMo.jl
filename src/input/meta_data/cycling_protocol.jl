@@ -5,10 +5,10 @@ function get_cycling_protocol_meta_data()
     meta_data = Dict(
         "Protocol" => Dict(
             "type" => String,
-            "options" => ["CC", "CCCV", "Function", "InputCurrentSeries"],
+            "options" => ["CC", "CCCV", "Function", "InputCurrentSeries", "Rest", "Sequence"],
             "context_type" => "Protocol",
             "context_type_iri" => "https://w3id.org/emmo/domain/electrochemistry#electrochemistry_d3e2d213_d078_4b9a_8beb_62f063e57d69",
-            "description" => """Type of cycling procedure used to cycle a cell. For instance: Constant Current ("CC"), Constant Current - Constant Voltage ("CCCV"), a custom function ("Function"), or a prescribed current time series ("InputCurrentSeries").""",
+            "description" => """Type of cycling procedure used to cycle a cell. For instance: Constant Current ("CC"), Constant Current - Constant Voltage ("CCCV"), a custom function ("Function"), a prescribed current time series ("InputCurrentSeries"), a rest step ("Rest"), or a sequence of supported steps ("Sequence").""",
         ),
         "FunctionName" => Dict(
             "type" => String,
@@ -33,28 +33,6 @@ function get_cycling_protocol_meta_data()
             "context_type" => "Protocol",
             "context_type_iri" => "https://w3id.org/emmo#EMMO_472a0ca2_58bf_4618_b561_6fe68bd9fd49",
             "description" => "Whether a cycling protocol starts with \"charging\" or \"discharging\".",
-        ),
-        "RestingTimeAfterCharge" => Dict(
-            "type" => Real,
-            "min_value" => 0.0,
-            "max_value" => 1.0e6,
-            "unit" => "s",
-            "unit_name" => "emmo:Second",
-            "unit_iri" => "https://w3id.org/emmo#Second",
-            "context_type" => "RestingTimeAfterCharge",
-            "context_type_iri" => "https://w3id.org/emmo/domain/electrochemistry#electrochemistry_2678a656_4a27_4706_8dde_b0a93e9b92fa",
-            "description" => "Time during which the cell is kept at open-circuit conditions after completing a charging step.",
-        ),
-        "RestingTimeAfterDischarge" => Dict(
-            "type" => Real,
-            "min_value" => 0.0,
-            "max_value" => 1.0e6,
-            "unit" => "s",
-            "unit_name" => "emmo:Second",
-            "unit_iri" => "https://w3id.org/emmo#Second",
-            "context_type" => "RestingTimeAfterDischarge",
-            "context_type_iri" => "https://w3id.org/emmo/domain/electrochemistry#electrochemistry_2678a656_4a27_4706_8dde_b0a93e9b92fa",
-            "description" => "Time during which the cell is kept at open-circuit conditions after completing a discharging step.",
         ),
         "AmbientTemperature" => Dict(
             "context_type" => "AmbientThermodynamicTemperature",
@@ -122,6 +100,17 @@ function get_cycling_protocol_meta_data()
             "unit_name" => "emmo:UnitOne",
             "unit_iri" => "https://w3id.org/emmo#EMMO_5ebd5e01_0ed3_49a2_a30d_cd05cbe72978",
         ),
+        "RateCapacity" => Dict(
+            "context_type" => "NominalCapacity",
+            "context_type_iri" => "https://w3id.org/emmo/domain/electrochemistry#electrochemistry_8abde9d0_84f6_4b4f_a87e_86028a397100",
+            "max_value" => 100.0,
+            "min_value" => 0.01,
+            "description" => "Capacity used to convert C-rates to currents in a Sequence protocol. If omitted, the model-computed cell capacity is used.",
+            "type" => Real,
+            "unit" => "Ah",
+            "unit_name" => "emmo:AmpereHour",
+            "unit_iri" => "https://w3id.org/emmo#AmpereHour",
+        ),
         "LowerVoltageLimit" => Dict(
             "context_type" => "LowerVoltageLimit",
             "context_type_iri" => "https://w3id.org/emmo/domain/electrochemistry#electrochemistry_534dd59c_904c_45d9_8550_ae9d2eb6bbc9",
@@ -152,6 +141,14 @@ function get_cycling_protocol_meta_data()
             "type" => Real,
             "unit" => "A·s⁻¹",
         ),
+        "CVCurrentCutoff" => Dict(
+            "min_value" => 0.0,
+            "description" => "Absolute current cutoff used to leave a constant-voltage charge step.",
+            "type" => Real,
+            "unit" => "A",
+            "unit_name" => "emmo:Ampere",
+            "unit_iri" => "https://w3id.org/emmo#Ampere",
+        ),
         "VoltageChangeLimit" => Dict(
             "max_value" => 0.1,
             "min_value" => 0.0001,
@@ -171,6 +168,28 @@ function get_cycling_protocol_meta_data()
             "type" => Vector,
             "description" => "Current values for the InputCurrentSeries protocol",
             "unit" => "A",
+        ),
+        "Duration" => Dict(
+            "type" => Real,
+            "min_value" => 0.0,
+            "max_value" => 1.0e9,
+            "description" => "Duration of a rest protocol or rest sequence step. In a CC or CCCV sequence step, an optional time limit: the step ends after this time unless its own end condition comes first. With ramp-up, part of the charge of a CC step passes at the start of the next step, as the current ramps from the CC value.",
+            "unit" => "s",
+        ),
+        "VoltageTolerance" => Dict(
+            "type" => Real,
+            "min_value" => 0.0,
+            "max_value" => 0.1,
+            "description" => "Relative width of the band around the voltage limit of a CC sequence step in which a time step may end the step (default 1e-4). A wider band helps when the voltage changes fast near an empty or full electrode.",
+            "unit" => "1",
+        ),
+        "EndAfterConstantVoltage" => Dict(
+            "type" => Bool,
+            "description" => "If true, a CCCV sequence step that starts with a charge ends when the current of its constant-voltage phase reaches CVCurrentCutoff, instead of going on to discharge. Requires CVCurrentCutoff.",
+        ),
+        "Steps" => Dict(
+            "type" => Vector,
+            "description" => "Ordered list of cycling protocol steps used by the Sequence protocol. Each step is a dictionary with the keys of its protocol; CC and CCCV steps may have a Duration, CC steps a VoltageTolerance, and CCCV steps EndAfterConstantVoltage.",
         ),
     )
 
