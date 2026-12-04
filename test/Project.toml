@@ -7,3 +7,10 @@ PythonCall = "6099a3de-0909-46bc-b1f4-468b9a2dfc0d"
 SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[compat]
+DelimitedFiles = "<0.0.1, 1.9"
+PythonCall = "0.9.37"
+SHA = "<0.0.1, 0.7, 1"
+TOML = "<0.0.1, 1"
+Test = "<0.0.1, 1.9"
