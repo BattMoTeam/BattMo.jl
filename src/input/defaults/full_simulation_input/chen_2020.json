@@ -21,7 +21,7 @@
             "InnerRadius": 2e-3,
             "ElectrodeGeometricSurfaceArea": 0.1027,
             "NominalVoltage": 3.71,
-            "NominalCapacity": 4.8
+            "NominalCapacity": 5.0
         },
         "NegativeElectrode": {
             "Coating": {
@@ -30,7 +30,7 @@
                 "Thickness": 8.52e-5
             },
             "ActiveMaterial": {
-                "Description": "Graphite-SiOx",
+                "Description": "Graphite-SiOx (90:10 by weight, x = 0.64)",
                 "MassFraction": 1.0,
                 "Density": 2260.0,
                 "VolumetricSurfaceArea": 383959.0,
@@ -87,7 +87,7 @@
                 "Thickness": 7.56e-5
             },
             "ActiveMaterial": {
-                "Description": "NMC811",
+                "Description": "NMC811, Al-doped (assumed composition Li0.833Ni0.80Mn0.08Co0.08Al0.04O2)",
                 "MassFraction": 1.0,
                 "Density": 4950,
                 "VolumetricSurfaceArea": 383959.0,

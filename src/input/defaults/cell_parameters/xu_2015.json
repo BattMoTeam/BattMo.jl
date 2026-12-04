@@ -2,7 +2,7 @@
     "Metadata": {
         "Title": "Xu2015",
         "Source": "https://doi.org/10.1016/j.energy.2014.11.073",
-        "Description": "Parameter set of a commercial Type LP2770120 prismatic LiFePO4/graphite cell, for an electrochemical pseudo-two-dimensional (P2D) model.",
+        "Description": "Parameter set of a commercial Type LP2770120 prismatic LiFePO4/graphite cell, for an electrochemical pseudo-two-dimensional (P2D) model. Geometry, layer thicknesses, volume fractions, transference number and thermal properties follow Table 2 and Fig. 2 of Xu et al. (2015). Coating mass fractions are not given in the paper: the non-active solid volume (1 - eps_am - eps_elyte) is split between conductive additive and binder by assumption.",
         "Models": {
             "ModelFramework": [
                 "P2D",
@@ -19,30 +19,30 @@
         "NominalVoltage": 3.2,
         "NominalCapacity": 16.5,
         "ElectrodeWidth": 67e-3,
-        "ElectrodeLength": 100e-3,
+        "ElectrodeLength": 105e-3,
         "NumberOfLayersInParallel": 1,
         "DoubleCoatedElectrodes": false,
         "TabsOnSameSide": true,
-        "TabLength": 7e-3,
+        "TabLength": 10e-3,
         "TabWidth": 15e-3,
-        "ElectrodeGeometricSurfaceArea": 0.006683250000000001,
+        "ElectrodeGeometricSurfaceArea": 0.007035,
         "SurfaceHeatTransferCoefficient": 1.0
     },
     "Electrolyte": {
         "Description": "1.5 mol/l LiPF6 dissolved in a mixture of ethylene carbonate (EC):  dimethyl carbonate (DMC) (1:1)",
-        "TransferenceNumber": 0.2594,
+        "TransferenceNumber": 0.363,
         "DiffusionCoefficient": {
             "FunctionName": "computeDiffusionCoefficient_xu_2015"
         },
         "IonicConductivity": {
             "FunctionName": "computeElectrolyteConductivity_xu_2015"
         },
-        "Density": 1200,
+        "Density": 1210,
         "ChargeNumber": 1,
         "Concentration": 1500.0,
         "BruggemanCoefficient": 1.5,
-        "SpecificHeatCapacity": 2055.0,
-        "ThermalConductivity": 0.6
+        "SpecificHeatCapacity": 1518.0,
+        "ThermalConductivity": 0.099
     },
     "PositiveElectrode": {
         "ActiveMaterial": {
@@ -50,7 +50,7 @@
             "NumberOfElectronsTransfered": 1,
             "StoichiometricCoefficientAtSOC0": 0.999,
             "ReactionRateConstant": 3.626e-11,
-            "MassFraction": 0.7352598708584736,
+            "MassFraction": 0.7440693267877184,
             "StoichiometricCoefficientAtSOC100": 0.14778,
             "ActivationEnergyOfReaction": 4000,
             "ActivationEnergyOfDiffusion": 20000,
@@ -121,35 +121,35 @@
                 ]
             },
             "MaximumConcentration": 26390,
-            "VolumetricSurfaceArea": 1878260.0,
+            "VolumetricSurfaceArea": 1134782.6,
             "DiffusionCoefficient": 1.25e-15,
             "ParticleRadius": 1.15e-6,
             "Density": 3450,
             "ElectronicConductivity": 0.01,
             "ChargeTransferCoefficient": 0.5,
-            "SpecificHeatCapacity": 700,
-            "ThermalConductivity": 2.1
+            "SpecificHeatCapacity": 1260.2,
+            "ThermalConductivity": 1.48
         },
         "Coating": {
             "BruggemanCoefficient": 1.5,
-            "EffectiveDensity": 2188.066052715147,
+            "EffectiveDensity": 2016.9491550995774,
             "Thickness": 92.0e-6
         },
         "ConductiveAdditive": {
             "Description": "Carbon black",
             "Density": 1950.0,
-            "MassFraction": 0.17201227903038002,
+            "MassFraction": 0.1662884222190954,
             "ElectronicConductivity": 100.0,
-            "SpecificHeatCapacity": 700.0,
-            "ThermalConductivity": 2.1
+            "SpecificHeatCapacity": 1260.2,
+            "ThermalConductivity": 1.48
         },
         "Binder": {
             "Description": "CMC",
             "Density": 1600.0,
-            "MassFraction": 0.0927278501111464,
+            "MassFraction": 0.08964225099318618,
             "ElectronicConductivity": 100.0,
-            "SpecificHeatCapacity": 700.0,
-            "ThermalConductivity": 2.1
+            "SpecificHeatCapacity": 1260.2,
+            "ThermalConductivity": 1.48
         },
         "CurrentCollector": {
             "Description": "Aluminum",
@@ -157,8 +157,8 @@
             "Density": 2700,
             "ElectronicConductivity": 3.83e7,
             "TabPositionFraction": 0.22,
-            "ThermalConductivity": 170,
-            "SpecificHeatCapacity": 875.0
+            "ThermalConductivity": 160,
+            "SpecificHeatCapacity": 903.0
         }
     },
     "Separator": {
@@ -175,7 +175,7 @@
             "NumberOfElectronsTransfered": 1,
             "StoichiometricCoefficientAtSOC0": 0.001,
             "ReactionRateConstant": 1.764e-11,
-            "MassFraction": 0.95,
+            "MassFraction": 0.7969793300664936,
             "StoichiometricCoefficientAtSOC100": 0.518738110000000,
             "ActivationEnergyOfReaction": 4000,
             "ActivationEnergyOfDiffusion": 4000,
@@ -226,34 +226,34 @@
                 ]
             },
             "MaximumConcentration": 31540,
-            "VolumetricSurfaceArea": 142373,
+            "VolumetricSurfaceArea": 113898.3,
             "DiffusionCoefficient": 3.9e-14,
             "ParticleRadius": 14.75e-6,
             "Density": 1852,
             "ElectronicConductivity": 2.0,
             "ChargeTransferCoefficient": 0.5,
-            "SpecificHeatCapacity": 632.0,
+            "SpecificHeatCapacity": 1437.4,
             "ThermalConductivity": 1.04
         },
         "Coating": {
             "BruggemanCoefficient": 1.5,
-            "EffectiveDensity": 1782.512846046604,
-            "Thickness": 65e-6
+            "EffectiveDensity": 1301.313548387097,
+            "Thickness": 59e-6
         },
         "ConductiveAdditive": {
             "Description": "Unknown",
             "Density": 1950.0,
-            "MassFraction": 0.03,
+            "MassFraction": 0.12181240196010376,
             "ElectronicConductivity": 100.0,
-            "SpecificHeatCapacity": 632.0,
+            "SpecificHeatCapacity": 1437.4,
             "ThermalConductivity": 1.04
         },
         "Binder": {
             "Description": "PVDF",
             "Density": 1800.0,
-            "MassFraction": 0.02,
+            "MassFraction": 0.08120826797340253,
             "ElectronicConductivity": 100.0,
-            "SpecificHeatCapacity": 632.0,
+            "SpecificHeatCapacity": 1437.4,
             "ThermalConductivity": 1.04
         },
         "CurrentCollector": {
@@ -263,7 +263,7 @@
             "ElectronicConductivity": 6.33e7,
             "TabPositionFraction": 0.78,
             "SpecificHeatCapacity": 385,
-            "ThermalConductivity": 398
+            "ThermalConductivity": 400
         }
     }
 }
