@@ -28,6 +28,7 @@ end
 cycling_protocol = load_cycling_protocol(; from_default_set = "cc_discharge")
 model_settings = load_model_settings(; from_default_set = "p4d_pouch")
 simulation_settings = load_simulation_settings(; from_default_set = "p4d_pouch")
+# A finer in-plane mesh than the default 10 x 10: a GPU only pays off for large systems.
 simulation_settings["ElectrodeWidthGridPoints"] = 40
 simulation_settings["ElectrodeLengthGridPoints"] = 40
 model = LithiumIonBattery(; model_settings)
