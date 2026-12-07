@@ -167,7 +167,7 @@ end
         # The simulator must read back the volume fractions the calculator was given
         solid_fraction, component_shares, stored_effective_density = BattMo.compute_volume_fraction(cell_parameters[electrode])
         @test isapprox(solid_fraction, fractions.solid; atol = 1.0e-12)
-        @test isapprox(solid_fraction .* component_shares, [fractions.active, fractions.binder, fractions.additive]; atol = 1.0e-12)
+        @test isapprox(collect(solid_fraction .* component_shares), [fractions.active, fractions.binder, fractions.additive]; atol = 1.0e-12)
         @test isapprox(effective_density, stored_effective_density; rtol = 1.0e-12)
     end
 end
