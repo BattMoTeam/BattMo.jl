@@ -34,7 +34,6 @@ using Jutul: plot_multimodel_interactive
 # ─────────────────────────────────────────────────────────────────────────────
 using Jutul: solve_adjoint_sensitivities, optimization_config, setup_parameter_optimization
 using Jutul: devectorize_variables!
-using Jutul.LBFGS: unit_box_bfgs
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 🧮 Mathematical & Computational Tools
