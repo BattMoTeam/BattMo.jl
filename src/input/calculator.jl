@@ -1,4 +1,4 @@
-export calculate_mass_fractions_and_effective_density_from_volume_fractions!, infer_binder_additive_by_np_ratio!, calculate_effective_density
+export calculate_mass_fractions_and_effective_density_from_volume_fractions!, calculate_effective_density
 
 function calculate_effective_density(input::CellParameters, ne_vf, pe_vf)
 
@@ -72,70 +72,4 @@ function calculate_mass_fractions_and_effective_density_from_volume_fractions!(i
 
     return input
 
-end
-
-function infer_binder_additive_by_np_ratio!(
-        input::CellParameters,
-        pe_vf, ne_vf,
-        pe_am_vf, ne_am_vf;
-        target_np_ratio,
-        verbose = true,
-    )
-    function update_fractions!(candidate_input, x)
-        x_ne, x_pe = x
-        ne_rem = ne_vf - ne_am_vf
-        pe_rem = pe_vf - pe_am_vf
-
-        calculate_mass_fractions_and_effective_density_from_volume_fractions!(
-            candidate_input, pe_vf, ne_vf, ne_am_vf, pe_am_vf;
-            ne_b_vf = x_ne * ne_rem,
-            pe_b_vf = x_pe * pe_rem,
-            ne_add_vf = (1 - x_ne) * ne_rem,
-            pe_add_vf = (1 - x_pe) * pe_rem,
-        )
-        return candidate_input
-    end
-
-    function objective(x)
-        candidate_input = update_fractions!(deepcopy(input), x)
-        return (compute_np_ratio(candidate_input) - target_np_ratio)^2
-    end
-
-    function objective_and_gradient(x)
-        return objective(x), ForwardDiff.gradient(objective, x)
-    end
-
-    objective_value, x_opt, _ = unit_box_bfgs(
-        [0.5, 0.5],
-        objective_and_gradient;
-        step_init = 1.0,
-        grad_tol = 1.0e-8,
-        obj_change_tol = 1.0e-12,
-        max_it = 100,
-        print = verbose ? 1 : 0,
-    )
-    x_ne_opt, x_pe_opt = x_opt
-
-    # Compute final fractions
-    ne_rem = ne_vf - ne_am_vf
-    pe_rem = pe_vf - pe_am_vf
-    ne_b_vf = x_ne_opt * ne_rem
-    ne_add_vf = (1 - x_ne_opt) * ne_rem
-    pe_b_vf = x_pe_opt * pe_rem
-    pe_add_vf = (1 - x_pe_opt) * pe_rem
-
-    update_fractions!(input, x_opt)
-
-    np_ratio_final = compute_np_ratio(input)
-
-    return input, Dict(
-            "x_ne" => x_ne_opt,
-            "x_pe" => x_pe_opt,
-            "ne_b_vf" => ne_b_vf,
-            "ne_add_vf" => ne_add_vf,
-            "pe_b_vf" => pe_b_vf,
-            "pe_add_vf" => pe_add_vf,
-            "N/P_final" => np_ratio_final,
-            "objective_value" => objective_value,
-        )
 end
