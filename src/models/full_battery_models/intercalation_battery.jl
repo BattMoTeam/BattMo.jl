@@ -188,6 +188,9 @@ function setup_submodels(model::IntercalationBattery, input, grids, couplings; g
 
     model_neam = setup_active_material(model, :NegativeElectrodeActiveMaterial, input, grids, couplings)
     model_peam = setup_active_material(model, :PositiveElectrodeActiveMaterial, input, grids, couplings)
+    if get(model.settings, "OCPHysteresis", nothing) == "OneState" && !any(has_ocp_hysteresis, (model_neam, model_peam))
+        throw(ArgumentError("OCPHysteresis is \"OneState\", but neither ActiveMaterial gives $(OCP_HYSTERESIS_INPUT.ocp_lithiation) and $(OCP_HYSTERESIS_INPUT.ocp_delithiation)."))
+    end
 
     model_elyte = setup_electrolyte(model, input, grids)
     model_sep = setup_separator(model, input, grids)
@@ -606,6 +609,12 @@ function setup_active_material(model::IntercalationBattery, name::Symbol, input,
 
     end
 
+    hysteresis = get(model.settings, "OCPHysteresis", nothing) == "OneState" &&
+        setup_ocp_hysteresis_parameters!(am_params, inputparams_active_material, base_path, stringName)
+    if hysteresis && get(model.settings, "TransportInSolid", nothing) != "FullDiffusion"
+        throw(ArgumentError("OCP hysteresis of $stringName needs the full solid diffusion model (TransportInSolid = \"FullDiffusion\")."))
+    end
+
     if haskey(model.settings, "ThermalModel") && model.settings["ThermalModel"] == "Sequential"
 
         if !haskey(inputparams_active_material, "IncludeEntropyChange")
@@ -687,6 +696,9 @@ function setup_active_material(model::IntercalationBattery, name::Symbol, input,
         dirichletBoundary = boundary,
         flow_discretization = input.model_settings["PotentialFlowDiscretization"],
     )
+    if hysteresis
+        add_ocp_hysteresis!(model_am)
+    end
 
     return model_am
 
@@ -741,7 +753,7 @@ function compute_effective_heat_capacity(comodel, coinputparams)
         specific_heat_capacity += coinputparams[compname]["MassFraction"] * coinputparams[compname]["SpecificHeatCapacity"]
     end
 
-    effective_heat_capacity = comodel[:volume_fraction] * comodel[:effective_density] * specific_heat_capacity
+    effective_heat_capacity = comodel[:effective_density] * specific_heat_capacity
 
     return effective_heat_capacity
 
@@ -1261,7 +1273,15 @@ function setup_initial_state(input, model::IntercalationBattery)
             init[:NormalizedSEIVoltageDrop] = zeros(nc)
         end
 
-        OCP = multimodel[name].system[:ocp_func](c, T, refT, cmax)
+        system = multimodel[name].system
+        if has_ocp_hysteresis(system)
+            # Defaults to 0, the mean of the two branches.
+            h0 = float(get(input.cycling_protocol, "InitialHysteresisState" * replace(string(name), "ActiveMaterial" => ""), 0.0))
+            init[:HysteresisState] = fill(h0, nc)
+            OCP = hysteretic_ocp(system.params, c, T, h0)
+        else
+            OCP = system[:ocp_func](c, T, refT, cmax)
+        end
 
         if multimodel[name].system.params[:include_entropy_change]
             entropyChange = multimodel[name].system[:entropy_change_func](c, cmax)

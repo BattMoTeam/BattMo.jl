@@ -365,12 +365,17 @@ Select the sparse direct solver of a battery model: KLU for P2D and UMFPACK (`LU
 The LU factors of a P2D Jacobian stay sparse, which suits KLU. The in-plane coupling of a P4D grid
 causes fill-in, which the multifrontal factorization of UMFPACK handles faster. Jutul also uses this
 method where it sets up a solver itself, as for the adjoint solves of a calibration.
+
+KLU factorizes afresh at every solve (`reuse_memory = false`). Its refactorization keeps the pivot
+order of the first factorization: with the badly scaled rows of the particle mass balances, that can
+give a singular or wrong solve, which makes forward simulations fail and adjoint gradients wrong.
+UMFPACK pivots again at every numeric factorization, so it keeps its default.
 """
 function Jutul.select_linear_solver(model::MultiModel{:IntercalationBattery}; max_size = 1_000_000, kwarg...)
     # The electrolyte of a P2D model is a chain of cells, with one interior face fewer than cells.
     electrolyte = model[:Electrolyte].domain
     if number_of_faces(electrolyte) == number_of_cells(electrolyte) - 1
-        return KLUSolver(; max_size)
+        return KLUSolver(; max_size, reuse_memory = false)
     else
         return LUSolver(; max_size)
     end

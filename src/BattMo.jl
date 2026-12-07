@@ -35,7 +35,6 @@ using Jutul: plot_multimodel_interactive
 # ─────────────────────────────────────────────────────────────────────────────
 using Jutul: solve_adjoint_sensitivities, optimization_config, setup_parameter_optimization
 using Jutul: devectorize_variables!
-using Jutul.LBFGS: unit_box_bfgs
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 🧮 Mathematical & Computational Tools
@@ -240,6 +239,7 @@ include("models/current_collector.jl")
 include("models/ocp.jl")
 include("models/activematerial.jl")
 include("models/sei_layer.jl")
+include("models/ocp_hysteresis.jl")
 include("models/current_and_voltage_boundary.jl")
 include("models/battery_cross_terms.jl") # Works now
 include("models/battery_utils.jl")
