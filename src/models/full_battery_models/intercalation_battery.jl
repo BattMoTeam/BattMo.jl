@@ -366,7 +366,12 @@ function setup_control_model(input, model_neam, model_peam; T = Float64)
                 push!(steps, PolicyStep(step_policy; duration = get(step, "Duration", nothing)))
 
             elseif step_protocol == "CCCV"
-                DRate = step["DRate"]
+                # A charge-only step (EndAfterConstantVoltage) never discharges, so it needs no DRate.
+                end_after_cv = get(step, "EndAfterConstantVoltage", false)
+                DRate = get(step, "DRate", 0.0)
+                if !end_after_cv && !(DRate > 0)
+                    error("A CCCV sequence step needs a positive DRate, unless it ends after its constant-voltage phase (EndAfterConstantVoltage).")
+                end
                 CRate = step["CRate"]
                 Idis = (cap / con.hour) * DRate
                 Ichg = (cap / con.hour) * CRate
@@ -397,7 +402,6 @@ function setup_control_model(input, model_neam, model_peam; T = Float64)
                     step_policy.current_function = time -> currentFun(time, Imax, tup)
                 end
                 # Optionally, the step ends when the current of its CV phase reaches the cutoff (a charge only).
-                end_after_cv = get(step, "EndAfterConstantVoltage", false)
                 if end_after_cv && ismissing(cv_current_cutoff)
                     error("A CCCV sequence step with EndAfterConstantVoltage needs a CVCurrentCutoff.")
                 end

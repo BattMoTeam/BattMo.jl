@@ -636,7 +636,7 @@ end
     simulation_settings = load_simulation_settings(; from_default_set = "p2d")
     model = LithiumIonBattery(; model_settings)
 
-    function cccv_simulation(changes)
+    function cccv_simulation(changes; without = ())
         step = Dict(
             "Protocol" => "CCCV",
             "InitialControl" => "charging",
@@ -650,6 +650,7 @@ end
             "EndAfterConstantVoltage" => true,
         )
         merge!(step, changes)
+        foreach(key -> delete!(step, key), without)
         protocol = CyclingProtocol(Dict("Protocol" => "Sequence", "InitialStateOfCharge" => 0.7, "Steps" => [step]))
         return Simulation(model, cell_parameters, protocol; simulation_settings)
     end
@@ -659,4 +660,9 @@ end
     # first time step.
     @test_throws ErrorException cccv_simulation(Dict("InitialControl" => "discharging"))
     @test_throws ErrorException cccv_simulation(Dict("CVCurrentCutoff" => nothing))
+    # A charge-only step never discharges, so it needs no DRate; a step that goes on to discharge needs a positive one.
+    @test cccv_simulation(Dict(); without = ("DRate",)) isa Simulation
+    @test cccv_simulation(Dict("DRate" => 0.0)) isa Simulation
+    @test_throws ErrorException cccv_simulation(Dict("EndAfterConstantVoltage" => false); without = ("DRate",))
+    @test_throws ErrorException cccv_simulation(Dict("EndAfterConstantVoltage" => false, "DRate" => 0.0))
 end
