@@ -729,6 +729,7 @@ function get_schema_solver_settings()
         "\$schema" => "http://json-schema.org/draft-07/schema#",
         "type" => "object",
         "properties" => Dict(
+            "ExecutionBackend" => create_property(parameter_meta, "ExecutionBackend"),
             "NonLinearSolver" => Dict(
                 "type" => "object",
                 "properties" => Dict(

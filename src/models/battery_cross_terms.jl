@@ -133,6 +133,41 @@ function reaction_rate(
 
 end
 
+"""
+Butler-Volmer equation of the reaction rate (model setting "ButlerVolmer"), stored in the active material
+parameters and dispatched on.
+"""
+abstract type ButlerVolmerVariant end
+struct StandardButlerVolmer <: ButlerVolmerVariant end
+# Uses the average concentrations of the particle and of the whole electrolyte.
+struct ChayambukaButlerVolmer <: ButlerVolmerVariant end
+
+function butler_volmer_variant(setting)
+    if setting == "Standard"
+        return StandardButlerVolmer()
+    elseif setting == "Chayambuka"
+        return ChayambukaButlerVolmer()
+    else
+        error("ButlerVolmer \"$setting\" is not recognized. Use \"Standard\" or \"Chayambuka\".")
+    end
+end
+
+"""
+    butler_volmer_rate(variant, eta, c_a_surf, R0, T, c_e, activematerial, electrolyte, c_a, electrolyte_concentration)
+
+Reaction rate of the Butler-Volmer `variant` at overpotential `eta`. The Chayambuka variant also uses the
+particle concentration `c_a` and the concentrations `electrolyte_concentration` of all electrolyte cells.
+"""
+function butler_volmer_rate(::StandardButlerVolmer, eta, c_a_surf, R0, T, c_e, activematerial, electrolyte, c_a, electrolyte_concentration)
+    return reaction_rate(eta, c_a_surf, R0, T, c_e, activematerial, electrolyte)
+end
+
+function butler_volmer_rate(::ChayambukaButlerVolmer, eta, c_a_surf, R0, T, c_e, activematerial, electrolyte, c_a, electrolyte_concentration)
+    c_av = mean(c_a)
+    c_av_e = mean(electrolyte_concentration)
+    return reaction_rate_chayambuka(eta, c_a_surf, R0, T, c_e, activematerial, electrolyte, c_a, c_av, c_av_e)
+end
+
 function butler_volmer_equation_chayambuka(j0, alpha, n, eta, T, cmax, c_a_surf, c_e, c_a, c_av, c_av_e)
 
     F = FARADAY_CONSTANT
@@ -240,34 +275,10 @@ function Jutul.update_cross_term_in_entity!(
     # overpotential
     eta = phi_a - phi_e - ocp
 
-    if activematerial.params[:setting_butler_volmer] == "Chayambuka"
-        c_av = mean(c_a)
-        c_av_e = mean(state_t.ElectrolyteConcentration)
-        R = reaction_rate_chayambuka(
-            eta,
-            c_a_surf,
-            R0,
-            T,
-            c_e,
-            activematerial,
-            electrolyte,
-            c_a,
-            c_av,
-            c_av_e,
-        )
-    elseif activematerial.params[:setting_butler_volmer] == "Standard"
-        R = reaction_rate(
-            eta,
-            c_a_surf,
-            R0,
-            T,
-            c_e,
-            activematerial,
-            electrolyte,
-        )
-    else
-        error("Unknown setting_butler_volmer: $(activematerial.params[:setting_butler_volmer])")
-    end
+    R = butler_volmer_rate(
+        activematerial.params[:setting_butler_volmer], eta, c_a_surf, R0, T, c_e, activematerial, electrolyte,
+        c_a, state_t.ElectrolyteConcentration,
+    )
 
     cs = conserved_symbol(eq)
 
@@ -322,38 +333,16 @@ function Jutul.update_cross_term_in_entity!(
     # overpotential
     eta = phi_a - phi_e - ocp
 
-    if activematerial.params[:setting_butler_volmer] == "Chayambuka"
-        c_av = mean(c_a)
-        c_av_e = mean(state_s.ElectrolyteConcentration)
-        R = reaction_rate_chayambuka(
-            eta,
-            c_a_surf,
-            R0,
-            T,
-            c_e,
-            activematerial,
-            electrolyte,
-            c_a,
-            c_av,
-            c_av_e,
-        )
-    else
-        R = reaction_rate(
-            eta,
-            c_a_surf,
-            R0,
-            T,
-            c_e,
-            activematerial,
-            electrolyte,
-        )
-    end
+    R = butler_volmer_rate(
+        activematerial.params[:setting_butler_volmer], eta, c_a_surf, R0, T, c_e, activematerial, electrolyte,
+        c_a, state_s.ElectrolyteConcentration,
+    )
 
     return if eq isa SolidDiffusionBc
 
         rp = activematerial.discretization[:rp] # particle radius
         vf = state_t.VolumeFraction[ind_t]
-        avf = activematerial.params.volume_fractions[1]
+        avf = activematerial.params[:volume_fractions][1]
 
         v = vsa * R * (4 * pi * rp^3) / (3 * vf * avf)
 
@@ -394,7 +383,7 @@ function source_electric_material(
     n = activematerial.params[:n_charge_carriers]
     vsa = activematerial.params[:volumetric_surface_area]
 
-    if activematerial.params[:setting_butler_volmer] == "Chayambuka"
+    if activematerial.params[:setting_butler_volmer] isa ChayambukaButlerVolmer
         R = reaction_rate_chayambuka(
             eta,
             c_a_surf,

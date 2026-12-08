@@ -74,6 +74,29 @@ function matrix_maps(lsys, mass_cons_map, charge_cons_map, context::ParallelCSRC
 end
 
 
+"""
+    matrix_maps(lsys, mass_cons_map, charge_cons_map, context::Jutul.KernelAbstractionsContext)
+
+Pairs of stored entries (mass row, charge row in the same column) of a CSR Jacobian on a device
+backend, found on the host.
+"""
+function matrix_maps(lsys, mass_cons_map, charge_cons_map, context::Jutul.KernelAbstractionsContext)
+    A = lsys.jac
+    rowptr, colval = Array(A.rowptr), Array(A.colval)
+    mass_index = Int[]
+    charge_index = Int[]
+    for (mass_row, charge_row) in zip(mass_cons_map, charge_cons_map)
+        for k in rowptr[mass_row]:(rowptr[mass_row + 1] - 1)
+            j = csr_position(rowptr, colval, charge_row, colval[k])
+            if j != 0
+                push!(mass_index, k)
+                push!(charge_index, j)
+            end
+        end
+    end
+    return (mass_index, charge_index)
+end
+
 function modify_equation!(lsys, maps, tfac, context) #::Jutul.DefaultContext)
 
     (mass_index, charge_index, mass_cons_map, charge_cons_map) = maps
@@ -111,7 +134,22 @@ function modify_equation!(lsys, mass_cons_map, charge_cons_map, tfac, nc, contex
 end
 
 
-function fix_control!(lsys, context::DefaultContext)
+# Mass and charge rows are disjoint, and each mass entry or row is updated once: the iterations
+# are independent, and run in parallel, or as kernels on a device backend.
+function modify_equation!(lsys, maps, tfac, context::Jutul.KernelAbstractionsContext)
+    (; mass_ind, charge_ind, mass_cons_map, charge_cons_map) = maps
+    vals = nonzeros(lsys.jac)
+    r = lsys.r
+    Jutul.threaded_loop(length(mass_ind), context) do i
+        @inbounds vals[mass_ind[i]] -= tfac * vals[charge_ind[i]]
+    end
+    Jutul.threaded_loop(length(mass_cons_map), context) do i
+        @inbounds r[mass_cons_map[i]] -= tfac * r[charge_cons_map[i]]
+    end
+    return
+end
+
+function fix_control!(lsys, maps, context::DefaultContext)
     return if lsys.jac[end, end] == 1 && lsys.jac[end, end - 1] == 0
         #Main.@infiltrate !(lsys.jac[end-1,end] == 1)
         @assert lsys.jac[end, end - 1] == 0
@@ -139,7 +177,26 @@ function fix_control!(lsys, context::DefaultContext)
     end
 end
 
-function fix_control!(lsys, context::ParallelCSRContext)
+# The row operation of the DefaultContext version, as a single iteration on the backend.
+function fix_control!(lsys, maps, context::Jutul.KernelAbstractionsContext)
+    (; last_last, last_prev, prev_last) = maps.control
+    vals = nonzeros(lsys.jac)
+    r = lsys.r
+    n = length(r)
+    Jutul.threaded_loop(1, context) do _
+        @inbounds begin
+            last_prev_value = last_prev == 0 ? zero(eltype(vals)) : vals[last_prev]
+            if vals[last_last] == 1 && last_prev_value == 0
+                fac = vals[prev_last]
+                vals[prev_last] -= vals[last_last] * fac
+                r[n - 1] -= r[n] * fac
+            end
+        end
+    end
+    return
+end
+
+function fix_control!(lsys, maps, context::ParallelCSRContext)
     return if lsys.jac[end, end] == 1
         @assert lsys.jac[end, end - 1] == 0
         @assert lsys.jac[end - 1, end] == 1
@@ -173,12 +230,49 @@ function Jutul.post_update_linearized_system!(lsys, executor, storage, model::Mu
         # The transference factor and the context are constant: kept with the maps, so that
         # they are not looked up in the models at every linearization
         tfac = model[:Electrolyte].system[:transference] / BattMo.FARADAY_CONSTANT
-        storage[:eq_maps].maps = (mass_ind = mass_ind, charge_ind = charge_ind, mass_cons_map = mass_cons_map, charge_cons_map = charge_cons_map, tfac = tfac, context = context)
+        maps = (mass_ind = mass_ind, charge_ind = charge_ind, mass_cons_map = mass_cons_map, charge_cons_map = charge_cons_map, tfac = tfac, context = context)
+        storage[:eq_maps].maps = backend_maps(maps, lsys, context)
     end
     maps = storage[:eq_maps].maps
     modify_equation!(lsys, maps, maps.tfac, maps.context)
     ## to control reduction ?
-    return fix_control!(lsys, maps.context)
+    return fix_control!(lsys, maps, maps.context)
+end
+
+backend_maps(maps, lsys, context) = maps
+
+"""
+    backend_maps(maps, lsys, context::Jutul.KernelAbstractionsContext)
+
+The maps of the linear-system fix-ups for a Jacobian on a device backend: the index vectors moved to the
+backend, and the positions of the control entries among the stored values, which the device updates
+without scalar indexing.
+"""
+function backend_maps(maps, lsys, context::Jutul.KernelAbstractionsContext)
+    A = lsys.jac
+    rowptr, colval = Array(A.rowptr), Array(A.colval)
+    n = size(A, 1)
+    control = (
+        last_last = csr_position(rowptr, colval, n, n),
+        last_prev = csr_position(rowptr, colval, n, n - 1),
+        prev_last = csr_position(rowptr, colval, n - 1, n),
+    )
+    to_backend(v) = copyto!(similar(A.rowptr, length(v)), v)
+    return merge(
+        maps, (
+            mass_ind = to_backend(maps.mass_ind), charge_ind = to_backend(maps.charge_ind),
+            mass_cons_map = to_backend(maps.mass_cons_map), charge_cons_map = to_backend(maps.charge_cons_map),
+            control = control,
+        ),
+    )
+end
+
+"""Position of entry (`row`, `col`) among the stored values of a CSR matrix, 0 if it is not stored."""
+function csr_position(rowptr, colval, row, col)
+    for k in rowptr[row]:(rowptr[row + 1] - 1)
+        colval[k] == col && return k
+    end
+    return 0
 end
 
 
@@ -218,7 +312,7 @@ function setup_subset_residual_map(multi_model::MultiModel, storage, model_label
         if isnothing(model_labels) || model_key in model_labels
             offset = offsets[m_ix]
             nc = number_of_cells(model.domain)
-            for (plabel, pvar) in model.primary_variables
+            for (plabel, pvar) in pairs(model.primary_variables)
                 if plabel == variable_label
                     @assert associated_entity(pvar) == Cells()
                     dof_per_e = degrees_of_freedom_per_entity(model, pvar)
@@ -245,7 +339,7 @@ function setup_subset_equation_map(multi_model::MultiModel, storage, model_label
         if isnothing(model_labels) || model_key in model_labels
             offset = offsets[m_ix]
             nc = number_of_cells(model.domain)
-            for (eqlabel, pvar) in model.equations
+            for (eqlabel, pvar) in pairs(model.equations)
                 if eqlabel == equation_label
                     @assert associated_entity(pvar) == Cells()
                     eq_per_e = number_of_equations_per_entity(model, pvar)
@@ -287,7 +381,7 @@ function Jutul.select_linear_solver(model::MultiModel{:IntercalationBattery}; ma
     end
 end
 
-function battery_linsolve(model, inputparams)
+function battery_linsolve(model, inputparams; on_device = false)
 
     set_default_input_params!(inputparams, ["Method"], "Direct")
 
@@ -296,15 +390,24 @@ function battery_linsolve(model, inputparams)
     if method == "Direct"
 
         set_default_input_params!(inputparams, ["MaxSize"], 1000000)
-        return Jutul.select_linear_solver(model; max_size = inputparams["MaxSize"])
+        solver = Jutul.select_linear_solver(model; max_size = inputparams["MaxSize"])
+        # The Jacobian of a simulator on a device backend is factorized on the host.
+        return on_device ? HostLUSolver(solver isa KLUSolver) : solver
 
     elseif method == "ParticleSchur"
 
         set_default_input_params!(inputparams, ["LinearTolerance"], 1.0e-4)
         set_default_input_params!(inputparams, ["MaxLinearIterations"], 50)
-        return ParticleSchurSolver(; tolerance = inputparams["LinearTolerance"], max_iterations = inputparams["MaxLinearIterations"])
+        # On a device a rebuild of the AMG costs as much as about 100 FGMRES iterations: rebuild less often.
+        return ParticleSchurSolver(;
+            tolerance = inputparams["LinearTolerance"],
+            max_iterations = inputparams["MaxLinearIterations"],
+            rebuild_iterations = on_device ? 50 : 20,
+        )
 
     elseif method == "Iterative"
+
+        on_device && error("Linear solver method \"Iterative\" is not supported on a device backend. Use \"Direct\" or \"ParticleSchur\".")
 
         solver = :fgmres
 

@@ -159,19 +159,85 @@ function update_json_input(;
 
 end
 
+"""
+Parameter functions of a cell (open-circuit potential, diffusion coefficients, reaction rate constant,
+conductivity, entropy change). Each role has one calling convention, used for every kind of input:
+`(c, T, refT, cmax)` for the open-circuit potential, the diffusion coefficient and the reaction rate
+constant of an active material, `(c, cmax)` for the entropy change, and `(c, T)` for the electrolyte.
+The kind of a parameter (a constant, a table, an expression or a Julia function) is part of its type, so
+that the secondary variables call it directly, also inside a GPU kernel.
+"""
+abstract type AbstractParameterFunction end
+
+"""
+    ConstantFunction(value)
+
+Parameter with a constant value, whatever the arguments.
+"""
+struct ConstantFunction{T} <: AbstractParameterFunction
+    value::T
+end
+
+(f::ConstantFunction)(args::Vararg{Any, N}) where {N} = f.value
+
+"""
+    StoichiometryTable(interpolant)
+
+Active material parameter tabulated against the stoichiometry `c / cmax`.
+"""
+struct StoichiometryTable{I} <: AbstractParameterFunction
+    interpolant::I
+end
+
+(f::StoichiometryTable)(c, T, refT, cmax) = f.interpolant(c / cmax)
+(f::StoichiometryTable)(c, cmax) = f.interpolant(c / cmax)
+
+"""
+    ConcentrationTable(interpolant)
+
+Parameter tabulated against the concentration `c`.
+"""
+struct ConcentrationTable{I} <: AbstractParameterFunction
+    interpolant::I
+end
+
+(f::ConcentrationTable)(c, T) = f.interpolant(c)
+(f::ConcentrationTable)(c, T, refT, cmax) = f.interpolant(c)
+
+"""
+    ExpressionFunction(func)
+
+Parameter given as an expression of its arguments in the input, compiled to a `RuntimeGeneratedFunction`.
+"""
+struct ExpressionFunction{F} <: AbstractParameterFunction
+    func::F
+end
+
+(f::ExpressionFunction)(args::Vararg{Any, N}) where {N} = f.func(args...)
+
+# The expression body is not needed to call the function, and is not a valid kernel argument.
+Adapt.adapt_structure(to, f::ExpressionFunction) = ExpressionFunction(RuntimeGeneratedFunctions.drop_expr(f.func))
+Adapt.@adapt_structure ConstantFunction
+Adapt.@adapt_structure StoichiometryTable
+Adapt.@adapt_structure ConcentrationTable
+
+"""
+    setup_function(base_path, parameter_value, component, parameter_name)
+
+The parameter function given by `parameter_value` in the input: a number (`ConstantFunction`), an expression
+(`ExpressionFunction`), a table with keys "x" and "y" (`ConcentrationTable` for the electrolyte,
+`StoichiometryTable` for an active material), or a function name with an optional file that defines it.
+"""
 function setup_function(base_path, parameter_value, component, parameter_name)
 
     if isa(parameter_value, Real)
-        # This is a constant function, so we return a function that ignores its arguments and returns the constant value
 
-        func = parameter_value
-        func_type = :constant
+        return ConstantFunction(parameter_value)
 
     elseif isa(parameter_value, String)
-        # This is a string expression, so we parse it and create a RuntimeGeneratedFunction
+
         exp = setup_evaluation_expression_from_string(parameter_value, component, parameter_name)
-        func = @RuntimeGeneratedFunction(exp)
-        func_type = :expression
+        return ExpressionFunction(@RuntimeGeneratedFunction(exp))
 
     elseif isa(parameter_value, Dict)
 
@@ -186,16 +252,14 @@ function setup_function(base_path, parameter_value, component, parameter_name)
                 function_path = nothing
             end
 
-            func = setup_function_from_function_name(function_name; file_path = function_path)
-            func_type = :function
+            return setup_function_from_function_name(function_name; file_path = function_path)
 
         elseif haskey(parameter_value, "x") && haskey(parameter_value, "y")
-            # This is tabulated data, so we create an interpolating function
-            data_x = parameter_value["x"]
-            data_y = parameter_value["y"]
 
-            func = get_1d_interpolator(data_x, data_y, cap_endpoints = false)
-            func_type = :interpolator
+            # JSON arrays parse as Vector{Any}, which a device kernel cannot take; float. gives a concrete element type.
+            interpolant = get_1d_interpolator(float.(parameter_value["x"]), float.(parameter_value["y"]), cap_endpoints = false)
+            return component == "Electrolyte" ? ConcentrationTable(interpolant) : StoichiometryTable(interpolant)
+
         else
             error("Dictionary input for parameter function must have either a 'FunctionName' key or 'x' and 'y' keys for tabulated data.")
         end
@@ -203,11 +267,16 @@ function setup_function(base_path, parameter_value, component, parameter_name)
         error("Unsupported type for parameter function. Must be either a Real, String, or Dict.")
     end
 
-    return func, func_type
-
 end
 
+"""
+    setup_function_from_function_name(function_name; file_path = nothing)
 
+The function or callable named `function_name`, defined in BattMo or in `Main`, or else loaded into `Main`
+from `file_path`. It is returned as it is, to be called directly. A function loaded from a file is newer
+than the calls that are running: `Simulation` and `solve` continue in the latest world (`invokelatest`)
+after setting up the functions.
+"""
 function setup_function_from_function_name(function_name::String; file_path::Union{String, Nothing} = nothing)
     symb = Symbol(function_name)
 
@@ -218,12 +287,9 @@ function setup_function_from_function_name(function_name::String; file_path::Uni
         func = Base.invokelatest(() -> getfield(Main, symb))
         return make_invokable(func)
     elseif !isnothing(file_path)
-        if isdefined(Main, symb)
-            func = Base.invokelatest(() -> getfield(Main, symb))
-            return make_invokable(func)
-        elseif isfile(file_path)
+        if isfile(file_path)
             Base.include(Main, file_path)
-            if isdefined(Main, symb)
+            if Base.invokelatest(isdefined, Main, symb)
                 func = Base.invokelatest(() -> getfield(Main, symb))
                 return make_invokable(func)
             else
@@ -239,9 +305,13 @@ end
 
 # --- Helper functions ---
 
-function make_invokable(func::Function)
-    return (args...) -> Base.invokelatest(func, args...)
-end
+"""
+    make_invokable(func)
+
+The callable used for a function given by name: Julia functions and BattMo's parameter functions as they
+are. Extensions add methods for other callables (Python functions with PythonCall).
+"""
+make_invokable(func::Union{Function, AbstractParameterFunction}) = func
 
 function make_invokable(func)
     error("Unsupported callable type $(typeof(func)). Load the relevant extension or pass a Julia function. Only Python functions (via PythonCall) and Julia functions are currently supported.")

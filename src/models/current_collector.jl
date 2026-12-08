@@ -2,20 +2,19 @@ export CurrentCollector
 
 const CurrentCollectorParameters = JutulStorage
 
-struct CurrentCollector{T, D} <: BattMoSystem where {T <: CurrentCollectorParameters, D <: AbstractDict}
+struct CurrentCollector{T} <: BattMoSystem where {T <: CurrentCollectorParameters}
     params::T
     # At the moment the following keys are include
     # - density::Real
-    scalings::D
 end
 
-function CurrentCollector(params::CurrentCollectorParameters, scalings = Dict())
+function CurrentCollector(params::CurrentCollectorParameters)
     params = convert_to_immutable_storage(params)
-    return CurrentCollector{typeof(params), typeof(scalings)}(params, scalings)
+    return CurrentCollector{typeof(params)}(params)
 end
 
 function CurrentCollector()
-    return CurrentCollector(Dict())
+    return CurrentCollector(JutulStorage())
 end
 
 const CurrentCollectorModel = SimulationModel{O, S} where {O <: JutulDomain, S <: CurrentCollector}

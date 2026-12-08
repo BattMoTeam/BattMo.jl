@@ -256,7 +256,12 @@ A tuple `(calibrated_cell_parameters, optimization_history)`.
 calibrated_params, history = solve(vc; grad_tol = 1e-7)
 ```
 """
-function solve(
+function solve(vc::AbstractCalibration; kwarg...)
+    # The parameter functions are called directly: run in the latest world, as solve(::Simulation) does.
+    return Base.invokelatest(solve_calibration, vc; kwarg...)
+end
+
+function solve_calibration(
         vc::AbstractCalibration;
         solver_settings = get_default_solver_settings(vc.sim.model),
         grad_tol = 1.0e-6,

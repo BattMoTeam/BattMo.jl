@@ -1148,14 +1148,25 @@ function setupRegionSwitchFlags(policy::Union{CyclingCVPolicy, CCPolicy}, state,
 end
 
 """
+    control_states(storage, model)
+
+State and previous state of the Control submodel of the battery `model`, as evaluated. A simulator
+transferred to a device backend evaluates the Control model on the host, and its `storage.state.Control`
+is then a mirror that Jutul refreshes only at step boundaries.
+"""
+function control_states(storage, model)
+    control_storage, _ = Jutul.submodel_evaluation_pair(storage, model, :Control)
+    return control_storage.state, control_storage.state0
+end
+
+"""
 When a step has been computed for a given control up to the convergence requirement, it may happen that the state that is obtained do not fulfill the requirement of the control, meaning that a control switch should have been triggered. The function check_constraints checks that and return false in this case and update the control. The step is then not completed and carries on with the new control
 """
 function check_constraints(model, storage)
 
     policy = model[:Control].system.policy
 
-    state = storage.state[:Control]
-    state0 = storage.state0[:Control]
+    state, state0 = control_states(storage, model)
 
     controller = state[:Controller]
     ctrlType = state[:Controller].ctrlType

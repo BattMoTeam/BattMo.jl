@@ -275,8 +275,8 @@ end
 
 function setup_equilibrium_ocp(cell_parameters, electrode)
     am = cell_parameters[electrode]["ActiveMaterial"]
-    func, func_type = setup_function(equilibrium_base_path(cell_parameters), am["OpenCircuitPotential"], "ActiveMaterial", "OpenCircuitPotential")
-    return (func = func, type = func_type, reference_temperature = equilibrium_reference_temperature(cell_parameters))
+    func = setup_function(equilibrium_base_path(cell_parameters), am["OpenCircuitPotential"], "ActiveMaterial", "OpenCircuitPotential")
+    return (func = func, reference_temperature = equilibrium_reference_temperature(cell_parameters))
 end
 
 """Hysteresis parameters of `electrode`, as for the DFN (`setup_ocp_hysteresis_parameters!`), or nothing."""
@@ -303,9 +303,12 @@ function equilibrium_active_material_volume(cell_parameters, electrode)
     return coating_volume * coating["EffectiveDensity"] * am["MassFraction"] / am["Density"]
 end
 
-function evaluate_equilibrium_ocp(ocp, theta, cmax, temperature)
-    return evaluate_ocp_function(ocp.func, ocp.type, theta * cmax, temperature, ocp.reference_temperature, cmax)
-end
+"""Value at stoichiometry `theta` of a parameter function of `(c, T, refT, cmax)`."""
+evaluate_at_stoichiometry(f, theta, cmax, T, refT) = f(theta * cmax, T, refT, cmax)
+# A table is evaluated at the stoichiometry itself, without the round trip through the concentration.
+evaluate_at_stoichiometry(f::StoichiometryTable, theta, cmax, T, refT) = f.interpolant(theta)
+
+evaluate_equilibrium_ocp(ocp, theta, cmax, temperature) = evaluate_at_stoichiometry(ocp.func, theta, cmax, temperature, ocp.reference_temperature)
 
 """Charge that takes the stoichiometry of `electrode` from 0 to 1 at maximum concentration `cmax` [C]."""
 function equilibrium_electrode_capacity(eqc::EquilibriumCalibration, electrode, cmax)
@@ -392,9 +395,8 @@ function equilibrium_electrode_states(eqc::EquilibriumCalibration, theta, cmax, 
     end
     reference_temperature = hysteresis[:reference_temperature]
     ocp = map(clamped, h) do value, state
-        c = value * cmax
-        u_lith = evaluate_ocp_function(hysteresis[:ocp_lithiation_func], hysteresis[:ocp_lithiation_func_type], c, eqc.temperature, reference_temperature, cmax)
-        u_delith = evaluate_ocp_function(hysteresis[:ocp_delithiation_func], hysteresis[:ocp_delithiation_func_type], c, eqc.temperature, reference_temperature, cmax)
+        u_lith = evaluate_at_stoichiometry(hysteresis[:ocp_lithiation_func], value, cmax, eqc.temperature, reference_temperature)
+        u_delith = evaluate_at_stoichiometry(hysteresis[:ocp_delithiation_func], value, cmax, eqc.temperature, reference_temperature)
         return (1 + state) / 2 * u_delith + (1 - state) / 2 * u_lith
     end
     return (; theta, h, ocp)
@@ -407,18 +409,12 @@ stoichiometry change `dtheta`, with the decay rate at stoichiometry `theta`.
 function equilibrium_hysteresis_step(hysteresis, h0, dtheta, theta, cmax, temperature)
     reference_temperature = hysteresis[:reference_temperature]
     if dtheta < 0
-        gamma = evaluate_ocp_function(
-            hysteresis[:hysteresis_decay_delithiation_func], hysteresis[:hysteresis_decay_delithiation_func_type],
-            theta * cmax, temperature, reference_temperature, cmax,
-        )
+        gamma = evaluate_at_stoichiometry(hysteresis[:hysteresis_decay_delithiation_func], theta, cmax, temperature, reference_temperature)
         # h - h0 - a * (1 - h) = 0
         a = -gamma * dtheta / 2
         return (h0 + a) / (1 + a)
     else
-        gamma = evaluate_ocp_function(
-            hysteresis[:hysteresis_decay_lithiation_func], hysteresis[:hysteresis_decay_lithiation_func_type],
-            theta * cmax, temperature, reference_temperature, cmax,
-        )
+        gamma = evaluate_at_stoichiometry(hysteresis[:hysteresis_decay_lithiation_func], theta, cmax, temperature, reference_temperature)
         # h - h0 + a * (1 + h) = 0
         a = gamma * dtheta / 2
         return (h0 - a) / (1 + a)
@@ -525,7 +521,12 @@ end
 Calibrate the equilibrium curve or time series with `Jutul.LBFGS.optimize_bound_constrained` and
 return the calibrated parameter vector.
 """
-function solve(
+function solve(eqc::EquilibriumCalibration; kwarg...)
+    # The open-circuit potentials are called directly: run in the latest world, as solve(::Simulation) does.
+    return Base.invokelatest(solve_equilibrium_calibration, eqc; kwarg...)
+end
+
+function solve_equilibrium_calibration(
         eqc::EquilibriumCalibration;
         grad_tol = 1.0e-6,
         obj_change_tol = 1.0e-8,

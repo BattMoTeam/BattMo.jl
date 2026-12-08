@@ -404,7 +404,7 @@ function compute_equilibrium_energy(params::CellParameters; Npts::Int = 1000)
     # the right signature (f(c, T, refT, cmax), or f(θ) for tabulated data).
     Un = setup_equilibrium_ocp(params, "NegativeElectrode")
     Up = setup_equilibrium_ocp(params, "PositiveElectrode")
-    if Un.type == :constant || Up.type == :constant
+    if Un.func isa ConstantFunction || Up.func isa ConstantFunction
         error("Open circuit potential should not be constant.")
     end
 
