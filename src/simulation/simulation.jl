@@ -1237,12 +1237,14 @@ function setup_timesteps(
     elseif protocol == "CCCV"
 
         ncycles = cycling_protocol["TotalNumberOfCycles"]
-        DRate = cycling_protocol["DRate"]
         CRate = cycling_protocol["CRate"]
+        # A charge-only sequence step (EndAfterConstantVoltage) has no discharge, and may have no DRate.
+        DRate = get(cycling_protocol, "DRate", 0.0)
 
         con = Constants()
 
-        totalTime = ncycles * 2.5 * (1 * con.hour / CRate + 1 * con.hour / DRate)
+        discharge_time = DRate > 0 ? con.hour / DRate : 0.0
+        totalTime = ncycles * 2.5 * (con.hour / CRate + discharge_time)
 
         dt = simulation_settings["TimeStepDuration"]
 
