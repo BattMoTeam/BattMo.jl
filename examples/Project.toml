@@ -23,7 +23,7 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 BattMo = {path = ".."}
 
 [compat]
-AlgebraicMultigrid = "0.5"
+AlgebraicMultigrid = "0.5, 2.0"
 BattMo = "0.2.9"
 CSV = "1.3.0"
 CUDA = "5.5, 6"
