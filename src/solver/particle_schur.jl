@@ -359,20 +359,20 @@ function apply_reduced_preconditioner!(z, data, v)
     start = time_ns()
     # The unweighted residual, in remainder, and its part in the potentials. The AMG cycle and the ILU(0) overwrite
     # their results, which therefore need no clearing.
-    Jutul.Polyester.@batch for i in eachindex(remainder)
+    Jutul.batch_for(eachindex(remainder)) do i
         remainder[i] = v[i] / weights[i]
     end
-    Jutul.Polyester.@batch for k in eachindex(potentials)
+    Jutul.batch_for(eachindex(potentials)) do k
         potential_residual[k] = remainder[potentials[k]]
     end
     amg_start = time_ns()
     Jutul.apply!(potential_correction, data.amg, potential_residual)
     amg_stop = time_ns()
     # The AMG correction of the potentials, zero elsewhere, and the residual it leaves.
-    Jutul.Polyester.@batch for k in eachindex(potentials)
+    Jutul.batch_for(eachindex(potentials)) do k
         z[potentials[k]] = potential_correction[k]
     end
-    Jutul.Polyester.@batch for k in eachindex(others)
+    Jutul.batch_for(eachindex(others)) do k
         z[others[k]] = 0.0
     end
     product_start = time_ns()
@@ -381,7 +381,7 @@ function apply_reduced_preconditioner!(z, data, v)
     ilu_start = time_ns()
     Jutul.apply!(smoothed, data.ilu, remainder)
     ilu_stop = time_ns()
-    Jutul.Polyester.@batch for i in eachindex(z)
+    Jutul.batch_for(eachindex(z)) do i
         z[i] += smoothed[i]
     end
     timings[:precond] += (time_ns() - start) / 1.0e9
@@ -544,21 +544,20 @@ function particle_schur_solve!(dx, data, solver, A, r, executor)
     S = data.S
     reduced_values = nonzeros(S)
     blocks = data.blocks
-    # Thread with Polyester, as Jutul's assembly and the AMG do: their Polyester workers keep the threads busy for a
-    # while after each loop, which delays tasks of Threads.@threads by several milliseconds.
+    # Thread with Jutul's batch_for, as Jutul's own solvers do, so that these loops share its worker threads.
     t_assemble = @elapsed begin
         (; reduced_sources, reduced_targets, products_only) = data
-        Jutul.Polyester.@batch for e in eachindex(reduced_targets)
+        Jutul.batch_for(eachindex(reduced_targets)) do e
             reduced_values[reduced_targets[e]] = values[reduced_sources[e]]
         end
-        Jutul.Polyester.@batch for e in eachindex(products_only)
+        Jutul.batch_for(eachindex(products_only)) do e
             reduced_values[products_only[e]] = 0.0
         end
         data.rhs .= view(r, data.reduced)
     end
     rhs = data.rhs
     t_eliminate = @elapsed for chunks in data.colors
-        Jutul.Polyester.@batch for chunk in eachindex(chunks)
+        Jutul.batch_for(eachindex(chunks)) do chunk
             work = data.work[chunk]
             for b in chunks[chunk]
                 eliminate_block!(work, blocks, b, values, r, reduced_values, rhs)
@@ -587,7 +586,7 @@ function particle_schur_solve!(dx, data, solver, A, r, executor)
     t_recover = @elapsed begin
         solution = data.solution
         reduced_solution = data.krylov.x
-        Jutul.Polyester.@batch for b in 1:data.nblocks
+        Jutul.batch_for(1:data.nblocks) do b
             recover_block!(solution, blocks, b, reduced_solution)
         end
         solution[data.reduced] .= reduced_solution
