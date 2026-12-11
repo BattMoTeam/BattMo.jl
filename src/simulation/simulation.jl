@@ -64,6 +64,21 @@ function sequence_step_timestep(sel::SequenceStepTimestepSelector, sim, longest)
     return remaining / ceil(remaining / longest)
 end
 
+"""
+    SequenceComplete(policy)
+
+Ends the simulation in the time step that ends the last step of a `SequencePolicy`. Jutul checks it after the
+controller update of each converged time step, which is where the sequence advances past its last step, so that the
+state that ends the sequence is the last one output.
+"""
+struct SequenceComplete{P} <: Jutul.AbstractTerminationCriterion
+    policy::P
+end
+
+function Jutul.timestepping_is_done(c::SequenceComplete, sim, states, substates, reports, recorder)
+    return sequence_complete(c.policy, simulator_controller(sim))
+end
+
 function control_rampup_time(policy)
     if policy isa Union{CyclingCVPolicy, SequencePolicy}
         return policy.rampup_time
@@ -966,6 +981,7 @@ function solver_configuration(
             cfg[:tolerances][:global_convergence_check_function] = (model, storage) -> check_constraints(model, storage)
         elseif multimodel[:Control].system.policy isa SequencePolicy
             cfg[:tolerances][:global_convergence_check_function] = (model, storage) -> check_constraints(model, storage)
+            cfg[:termination_criterion] = SequenceComplete(multimodel[:Control].system.policy)
         end
 
         function post_hook(done, report, sim, dt, forces, max_iter, cfg)
@@ -1012,9 +1028,6 @@ function solver_configuration(
                 end
             elseif multimodel[:Control].system.policy isa RestPolicy
                 report[:stopnow] = control_state.Controller.time >= m[:Control].system.policy.duration
-
-            elseif multimodel[:Control].system.policy isa SequencePolicy
-                report[:stopnow] = sequence_complete(m[:Control].system.policy, control_state.Controller)
             end
 
             return (done, report)
