@@ -131,6 +131,7 @@ function get_schema_cell_parameters(model_settings::ModelSettings)
                     "ElectrodeLength" => create_property(parameter_meta, "ElectrodeLength"),
                     "NumberOfLayersInParallel" => create_property(parameter_meta, "NumberOfLayersInParallel"),
                     "DoubleCoatedElectrodes" => create_property(parameter_meta, "DoubleCoatedElectrodes"),
+                    "CloseOffWithNegativeElectrode" => create_property(parameter_meta, "CloseOffWithNegativeElectrode"),
                     "TabsOnSameSide" => create_property(parameter_meta, "TabsOnSameSide"),
                     "TabLength" => create_property(parameter_meta, "TabLength"),
                     "TabWidth" => create_property(parameter_meta, "TabWidth"),
@@ -166,7 +167,12 @@ function get_schema_cell_parameters(model_settings::ModelSettings)
                             "StoichiometricCoefficientAtSOC0" => create_property(parameter_meta, "StoichiometricCoefficientAtSOC0"),
                             "StoichiometricCoefficientAtSOC100" => create_property(parameter_meta, "StoichiometricCoefficientAtSOC100"),
                             "OpenCircuitPotential" => create_property(parameter_meta, "OpenCircuitPotential"),
+                            "OpenCircuitPotentialLithiation" => create_property(parameter_meta, "OpenCircuitPotentialLithiation"),
+                            "OpenCircuitPotentialDelithiation" => create_property(parameter_meta, "OpenCircuitPotentialDelithiation"),
+                            "HysteresisDecayRateLithiation" => create_property(parameter_meta, "HysteresisDecayRateLithiation"),
+                            "HysteresisDecayRateDelithiation" => create_property(parameter_meta, "HysteresisDecayRateDelithiation"),
                             "EntropyChange" => create_property(parameter_meta, "EntropyChange"),
+                            "IncludeEntropyChange" => create_property(parameter_meta, "IncludeEntropyChange"),
                             "NumberOfElectronsTransfered" => create_property(parameter_meta, "NumberOfElectronsTransfered"),
                             "ActivationEnergyOfReaction" => create_property(parameter_meta, "ActivationEnergyOfReaction"),
                             "ActivationEnergyOfDiffusion" => create_property(parameter_meta, "ActivationEnergyOfDiffusion"),
@@ -259,7 +265,12 @@ function get_schema_cell_parameters(model_settings::ModelSettings)
                             "StoichiometricCoefficientAtSOC0" => create_property(parameter_meta, "StoichiometricCoefficientAtSOC0"),
                             "StoichiometricCoefficientAtSOC100" => create_property(parameter_meta, "StoichiometricCoefficientAtSOC100"),
                             "OpenCircuitPotential" => create_property(parameter_meta, "OpenCircuitPotential"),
+                            "OpenCircuitPotentialLithiation" => create_property(parameter_meta, "OpenCircuitPotentialLithiation"),
+                            "OpenCircuitPotentialDelithiation" => create_property(parameter_meta, "OpenCircuitPotentialDelithiation"),
+                            "HysteresisDecayRateLithiation" => create_property(parameter_meta, "HysteresisDecayRateLithiation"),
+                            "HysteresisDecayRateDelithiation" => create_property(parameter_meta, "HysteresisDecayRateDelithiation"),
                             "EntropyChange" => create_property(parameter_meta, "EntropyChange"),
+                            "IncludeEntropyChange" => create_property(parameter_meta, "IncludeEntropyChange"),
                             "NumberOfElectronsTransfered" => create_property(parameter_meta, "NumberOfElectronsTransfered"),
                             "ActivationEnergyOfReaction" => create_property(parameter_meta, "ActivationEnergyOfReaction"),
                             "ActivationEnergyOfDiffusion" => create_property(parameter_meta, "ActivationEnergyOfDiffusion"),
@@ -335,12 +346,26 @@ function get_schema_cell_parameters(model_settings::ModelSettings)
                     "Concentration" => create_property(parameter_meta, "Concentration"),
                     "IonicConductivity" => create_property(parameter_meta, "IonicConductivity"),
                     "DiffusionCoefficient" => create_property(parameter_meta, "DiffusionCoefficient"),
+                    # One value for all regions, or one value per region
+                    "BruggemanCoefficient" => Dict(
+                        "oneOf" => [
+                            create_property(parameter_meta, "BruggemanCoefficient"),
+                            Dict(
+                                "type" => "object",
+                                "properties" => Dict(
+                                    region => create_property(parameter_meta, "BruggemanCoefficient") for region in ("NegativeElectrode", "Separator", "PositiveElectrode")
+                                ),
+                                "required" => ["NegativeElectrode", "Separator", "PositiveElectrode"],
+                                "additionalProperties" => false,
+                            ),
+                        ],
+                    ),
                     "ChargeNumber" => create_property(parameter_meta, "ChargeNumber"),
                     "TransferenceNumber" => create_property(parameter_meta, "TransferenceNumber"),
                     "SpecificHeatCapacity" => create_property(parameter_meta, "SpecificHeatCapacity"),
                     "ThermalConductivity" => create_property(parameter_meta, "ThermalConductivity"),
                 ),
-                "required" => ["Concentration", "Density", "DiffusionCoefficient", "IonicConductivity", "ChargeNumber", "TransferenceNumber"],
+                "required" => ["Concentration", "Density", "DiffusionCoefficient", "IonicConductivity", "BruggemanCoefficient", "ChargeNumber", "TransferenceNumber"],
             ),
         ),
         "required" => ["Cell", "NegativeElectrode", "PositiveElectrode", "Separator", "Electrolyte"],
@@ -469,7 +494,9 @@ Schema definitions of the generic control steps. A control step is one of
 - "CurrentSeries": the current is interpolated from the time series "Times" (relative to the start of the step) and
   "Currents". When the voltage reaches the optional "LowerVoltageLimit" during discharge or "UpperVoltageLimit" during
   charge, the step switches to voltage control at the limit.
-- "Cycle": the list of "ControlSteps" repeated "NumberOfCycles" times
+- "Cycle": the list of "ControlSteps" repeated "NumberOfCycles" times. With the optional "Duration" (in seconds), the
+  cycle ends after this time even if its steps have not terminated, and the control continues with the step after the
+  cycle. A cycle with a duration cannot be nested in another one.
 
 The currents are positive for discharge. Each step except "Cycle" has a "Termination", which is a termination
 condition or a list of termination conditions (the step terminates as soon as one of them is fulfilled). Only the last
@@ -529,6 +556,7 @@ function get_control_steps_schema_definitions()
                 ],
             ),
             "NumberOfCycles" => Dict("type" => "integer", "minimum" => 1),
+            "Duration" => Dict("type" => "number", "exclusiveMinimum" => 0),
             "ControlSteps" => Dict("\$ref" => "#/definitions/ControlSteps"),
         ),
         "required" => ["ControlType"],
@@ -606,20 +634,28 @@ function get_schema_cycling_protocol(model_settings::ModelSettings)
             "ControlSteps" => Dict("\$ref" => "#/definitions/ControlSteps"),
             "Capacity" => create_property(parameter_meta, "Capacity"),
             "InitialStateOfCharge" => create_property(parameter_meta, "InitialStateOfCharge"),
+            "InitialHysteresisStateNegativeElectrode" => create_property(parameter_meta, "InitialHysteresisStateNegativeElectrode"),
+            "InitialHysteresisStatePositiveElectrode" => create_property(parameter_meta, "InitialHysteresisStatePositiveElectrode"),
             "FunctionName" => create_property(parameter_meta, "FunctionName"),
             "TotalTime" => create_property(parameter_meta, "TotalTime"),
             "TotalNumberOfCycles" => create_property(parameter_meta, "TotalNumberOfCycles"),
             "CRate" => create_property(parameter_meta, "CRate"),
             "DRate" => create_property(parameter_meta, "DRate"),
+            "RateCapacity" => create_property(parameter_meta, "RateCapacity"),
             "LowerVoltageLimit" => create_property(parameter_meta, "LowerVoltageLimit"),
             "UpperVoltageLimit" => create_property(parameter_meta, "UpperVoltageLimit"),
             "InitialControl" => create_property(parameter_meta, "InitialControl"),
             "CurrentChangeLimit" => create_property(parameter_meta, "CurrentChangeLimit"),
+            "CVCurrentCutoff" => create_property(parameter_meta, "CVCurrentCutoff"),
             "VoltageChangeLimit" => create_property(parameter_meta, "VoltageChangeLimit"),
             "AmbientTemperature" => create_property(parameter_meta, "AmbientTemperature"),
             "InitialTemperature" => create_property(parameter_meta, "InitialTemperature"),
             "Times" => create_property(parameter_meta, "Times"),
             "Currents" => create_property(parameter_meta, "Currents"),
+            "Duration" => create_property(parameter_meta, "Duration"),
+            "VoltageTolerance" => create_property(parameter_meta, "VoltageTolerance"),
+            "EndAfterConstantVoltage" => create_property(parameter_meta, "EndAfterConstantVoltage"),
+            "Steps" => create_property(parameter_meta, "Steps"),
         ),
         "required" => ["Protocol"],
         "allOf" => [
@@ -742,6 +778,24 @@ function get_schema_cycling_protocol(model_settings::ModelSettings)
                     ],
                 ),
             ),
+            Dict(
+                "if" => Dict("properties" => Dict("Protocol" => Dict("const" => "Rest"))),
+                "then" => Dict(
+                    "required" => [
+                        "InitialStateOfCharge",
+                        "Duration",
+                    ],
+                ),
+            ),
+            Dict(
+                "if" => Dict("properties" => Dict("Protocol" => Dict("const" => "Sequence"))),
+                "then" => Dict(
+                    "required" => [
+                        "InitialStateOfCharge",
+                        "Steps",
+                    ],
+                ),
+            ),
         ],
     )
     required = schema["required"]
@@ -782,13 +836,9 @@ function get_schema_simulation_settings(model_settings)
             "PositiveElectrodeCoatingGridPoints" => create_property(parameter_meta, "PositiveElectrodeCoatingGridPoints"),
             "PositiveElectrodeParticleGridPoints" => create_property(parameter_meta, "PositiveElectrodeParticleGridPoints"),
             "PositiveElectrodeCurrentCollectorGridPoints" => create_property(parameter_meta, "PositiveElectrodeCurrentCollectorGridPoints"),
-            "PositiveElectrodeCurrentCollectorTabWidthGridPoints" => create_property(parameter_meta, "PositiveElectrodeCurrentCollectorTabWidthGridPoints"),
-            "PositiveElectrodeCurrentCollectorTabLengthGridPoints" => create_property(parameter_meta, "PositiveElectrodeCurrentCollectorTabLengthGridPoints"),
             "NegativeElectrodeCoatingGridPoints" => create_property(parameter_meta, "NegativeElectrodeCoatingGridPoints"),
             "NegativeElectrodeParticleGridPoints" => create_property(parameter_meta, "NegativeElectrodeParticleGridPoints"),
             "NegativeElectrodeCurrentCollectorGridPoints" => create_property(parameter_meta, "NegativeElectrodeCurrentCollectorGridPoints"),
-            "NegativeElectrodeCurrentCollectorTabWidth" => create_property(parameter_meta, "NegativeElectrodeCurrentCollectorTabWidthGridPoints"),
-            "NegativeElectrodeCurrentCollectorTabLengthGridPoints" => create_property(parameter_meta, "NegativeElectrodeCurrentCollectorTabLengthGridPoints"),
             "SeparatorGridPoints" => create_property(parameter_meta, "SeparatorGridPoints"), "Grid" => Dict(
                 "type" => "array",
             ),
@@ -844,6 +894,7 @@ function get_schema_solver_settings()
         "\$schema" => "http://json-schema.org/draft-07/schema#",
         "type" => "object",
         "properties" => Dict(
+            "ExecutionBackend" => create_property(parameter_meta, "ExecutionBackend"),
             "NonLinearSolver" => Dict(
                 "type" => "object",
                 "properties" => Dict(
@@ -852,6 +903,7 @@ function get_schema_solver_settings()
                     "MinTimestep" => create_property(parameter_meta, "MinTimestep"),
                     "TimestepMaxIncrease" => create_property(parameter_meta, "TimestepMaxIncrease"),
                     "TimestepMaxDecrease" => create_property(parameter_meta, "TimestepMaxDecrease"),
+                    "MaxResidual" => create_property(parameter_meta, "MaxResidual"),
                     "MaxNonLinearIterations" => create_property(parameter_meta, "MaxNonLinearIterations"),
                     "MinNonLinearIterations" => create_property(parameter_meta, "MinNonLinearIterations"),
                     "FailureCutsTimesteps" => create_property(parameter_meta, "FailureCutsTimesteps"),
@@ -887,7 +939,7 @@ function get_schema_solver_settings()
                     "ASCIITerminal" => create_property(parameter_meta, "ASCIITerminal"),
                     "ID" => create_property(parameter_meta, "ID"),
                     "ProgressColor" => create_property(parameter_meta, "ProgressColor"),
-                    "progress_glyphs" => create_property(parameter_meta, "progress_glyphs"),
+                    "ProgressGlyphs" => create_property(parameter_meta, "ProgressGlyphs"),
                 ),
             ),
             "Output" => Dict(
@@ -898,7 +950,7 @@ function get_schema_solver_settings()
                     "OutputPath" => create_property(parameter_meta, "OutputPath"),
                     "InMemoryReports" => create_property(parameter_meta, "InMemoryReports"),
                     "ReportLevel" => create_property(parameter_meta, "ReportLevel"),
-                    "OutputSubstates" => create_property(parameter_meta, "OutputSubstates"),
+                    "ExpandSubstates" => create_property(parameter_meta, "ExpandSubstates"),
                 ),
             ),
         ),
@@ -919,14 +971,6 @@ function get_schema_solver_settings()
                     "properties" => Dict("LinearSolver" => Dict("required" => ["Verbosity", "MaxLinearIterations", "LinearTolerance"])),
                 ),
             ),
-            Dict(
-                "if" => Dict(
-                    "properties" => Dict("LinearSolver" => Dict("properties" => Dict("Method" => Dict("const" => "UserDefined")))),
-                ),
-                "then" => Dict(
-                    "required" => Dict("LinearSolver" => Dict("required" => String[])),
-                ),
-            ),
         ],
     )
 
@@ -943,6 +987,7 @@ function get_schema_model_settings()
             "CurrentCollectors" => create_property(parameter_meta, "CurrentCollectors"),
             "RampUp" => create_property(parameter_meta, "RampUp"),
             "SEIModel" => create_property(parameter_meta, "SEIModel"),
+            "OCPHysteresis" => create_property(parameter_meta, "OCPHysteresis"),
             "TransportInSolid" => create_property(parameter_meta, "TransportInSolid"),
             "ButlerVolmer" => create_property(parameter_meta, "ButlerVolmer"),
             "PotentialFlowDiscretization" => create_property(parameter_meta, "PotentialFlowDiscretization"),

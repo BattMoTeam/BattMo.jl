@@ -190,9 +190,9 @@ end
 
 
 function Jutul.apply_boundary_conditions!(storage, parameters, model::BattMoModel)
-    equations_storage = storage.equations
-    equations = model.equations
-    for (eq, eq_s) in zip(values(equations), equations_storage)
+    # Typed equation definitions: the loop is unrolled, instead of dispatching at run time
+    # and copying the model to the heap for every equation at every linearization
+    Jutul.foreach_definition(storage.equation_definitions, storage.equations) do key, eq, eq_s
         apply_bc_to_equation!(storage, parameters, model, eq, eq_s)
     end
     return
@@ -200,42 +200,53 @@ end
 
 
 function apply_bc_to_equation!(storage, parameters, model::BattMoModel, eq::ConservationLaw{:Charge}, eq_s)
-
-    acc = get_diagonal_entries(eq, eq_s)
-    state = storage.state
-
-    return apply_boundary_potential!(acc, state, parameters, model, eq)
-
+    discretizations = model.domain.discretizations
+    if haskey(discretizations, :dirichlet)
+        acc = get_diagonal_entries(eq, eq_s)
+        add_boundary_potential_flux!(acc, storage.state, discretizations.dirichlet, model.context)
+    end
+    return
 end
 
 apply_bc_to_equation!(storage, parameters, model::BattMoModel, eq, eq_s) = nothing
 
-function apply_boundary_potential!(acc, state, parameters, model::BattMoModel, eq::ConservationLaw{:Charge})
+"""
+    add_cell_boundary_flux!(acc, potential, boundary_voltage, conductivity, dirichlet, i)
 
-    return if Jutul.hasentity(model.domain, BoundaryDirichletFaces())
-
-        nc = count_active_entities(model.domain, BoundaryDirichletFaces())
-
-        if nc > 0
-
-            bcdirhalftrans = model.data_domain[:bcDirHalfTrans]
-            bcdircells = model.data_domain[:bcDirCells]
-            bcdirinds = model.data_domain[:bcDirInds]
-
-            ElectricPotential = state[:ElectricPotential]
-            BoundaryVoltage = state[:BoundaryVoltage]
-            conductivity = state[:ElectronicConductivity]
-
-            for (ht, c, i) in zip(bcdirhalftrans, bcdircells, bcdirinds)
-                @inbounds acc[c] += conductivity[c] * ht * (ElectricPotential[c] - value(BoundaryVoltage[i]))
-            end
-
-        end
-
+Add the flux through the Dirichlet faces of the `i`-th boundary cell of `dirichlet` to its charge balance. Each call
+writes one cell, so the cells can be processed in parallel, also as a device kernel.
+"""
+@inline function add_cell_boundary_flux!(acc, potential, boundary_voltage, conductivity, dirichlet, i)
+    (; cells, offsets, half_trans, faces) = dirichlet
+    @inbounds cell = cells[i]
+    @inbounds for k in offsets[i]:(offsets[i + 1] - 1)
+        acc[cell] += conductivity[cell] * half_trans[k] * (potential[cell] - value(boundary_voltage[faces[k]]))
     end
+    return acc
 end
 
-apply_boundary_potential!(acc, state, parameters, model::BattMoModel, eq::ConservationLaw) = nothing
+# Function barrier: the state cannot be inferred from the storage, so the loop is compiled here for its concrete
+# type. On the CPU a plain loop: the boundary has few cells, and the closure of a threaded loop would allocate.
+function add_boundary_potential_flux!(acc, state, dirichlet, context)
+    potential = state.ElectricPotential
+    boundary_voltage = state.BoundaryVoltage
+    conductivity = state.ElectronicConductivity
+    for i in eachindex(dirichlet.cells)
+        add_cell_boundary_flux!(acc, potential, boundary_voltage, conductivity, dirichlet, i)
+    end
+    return acc
+end
+
+# On a device backend, a kernel over the boundary cells.
+function add_boundary_potential_flux!(acc, state, dirichlet, context::Jutul.KernelAbstractionsContext)
+    potential = state.ElectricPotential
+    boundary_voltage = state.BoundaryVoltage
+    conductivity = state.ElectronicConductivity
+    Jutul.threaded_loop(length(dirichlet.cells), context) do i
+        add_cell_boundary_flux!(acc, potential, boundary_voltage, conductivity, dirichlet, i)
+    end
+    return acc
+end
 
 function setup_half_trans_faces(domain)
 

@@ -152,6 +152,18 @@ function Jutul.initialize_extra_state_fields!(state, ::Any, model::ExternalCircu
 
 end
 
+"""
+	control_states(storage, model)
+
+State and previous state of the Control submodel of the battery `model`, as evaluated. A simulator transferred to a
+device backend evaluates the Control model on the host, and its `storage.state.Control` is then a mirror that Jutul
+refreshes only at step boundaries.
+"""
+function control_states(storage, model)
+    control_storage, _ = Jutul.submodel_evaluation_pair(storage, model, :Control)
+    return control_storage.state, control_storage.state0
+end
+
 #####################################################
 # Update of the controller during the simulation #
 #####################################################
@@ -166,12 +178,73 @@ function Jutul.update_extra_state_fields!(storage, model::SimulationModel{Extern
 end
 
 """
+The target of a current series step is the input averaged over the time step (see CurrentSeriesStep), so it is known
+before the first linearization. Jutul updates the extra state fields (see update_extra_state_fields!) only from the
+second Newton iteration of a time step on, which would leave the target of the previous time step in the first
+linearization and cost one Newton iteration per time step. The other control steps keep their update: switching rules
+such as the current change rate are meaningless before the first Newton update.
+"""
+function Jutul.update_before_step!(storage, system::ExternalCircuitSystem, model, dt, forces; kwarg...)
+
+    # Update of the parameters, as done by default
+    invoke(Jutul.update_before_step!, Tuple{Any, Any, Any, Any, Any}, storage, system, model, dt, forces; kwarg...)
+
+    state = storage.state
+    state0 = storage.state0
+    controller = state[:Controller]
+    controller0 = state0[:Controller]
+
+    if controller.step isa CurrentSeriesStep && controller.step_count == controller0.step_count
+        controller.time = controller0.time + dt
+        # The voltage limits are checked against the last converged voltage (a new controller has no voltage yet)
+        controller.voltage = only(value(state0[:ElectricPotential]))
+        update_control_target!(state, state0, controller.step)
+    end
+
+    return storage
+end
+
+"""
 Update after convergence. Here, we copy the controller to state0
 """
 function Jutul.update_after_step!(storage, domain::ExternalCircuitDomain, model::ExternalCircuitModel, dt, forces; time = NaN)
 
-    return copy_controller!(storage.state0[:Controller], storage.state[:Controller])
+    controller = storage.state[:Controller]
+    controller0 = storage.state0[:Controller]
 
+    if controller.step_count != controller0.step_count
+        warn_if_ended_before_time_limit(model.system.protocol, controller0)
+    end
+
+    return copy_controller!(controller0, controller)
+
+end
+
+"""
+For a constant current step with a time limit (for example a "CC" step of a "Sequence" protocol with a "Duration"),
+the other conditions, typically a voltage limit, are a safeguard. Reaching them means that the step did not pass the
+charge it was meant to, and we warn about it. `controller0` is the controller at the end of the step.
+"""
+function warn_if_ended_before_time_limit(protocol::ControlProtocol, controller0)
+
+    step = controller0.step
+
+    if !(step isa CurrentStep && step.termination isa AnyTermination) || group_time_is_up(protocol, controller0)
+        return nothing
+    end
+
+    time_limits = [T for T in step.termination.conditions if T isa TimeTermination]
+    isempty(time_limits) && return nothing
+    time_limit = only(time_limits)
+
+    remaining = time_limit.end_time - value(controller0.time - controller0.step_start_time)
+
+    if remaining > time_limit.tolerance
+        reached = any(T isa VoltageTermination for T in step.termination.conditions) ? "its voltage limit" : "a termination condition"
+        @warn "Control step $(controller0.step_count + 1) (constant current) reached $reached $(round(remaining; digits = 1)) s before the end of its duration." maxlog = 10
+    end
+
+    return nothing
 end
 
 """

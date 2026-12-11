@@ -5,6 +5,7 @@ module BattMo
 # ─────────────────────────────────────────────────────────────────────────────
 using PrecompileTools                             # Precompilation optimizations
 using RuntimeGeneratedFunctions                   # Code generation
+using Adapt: Adapt                                # Device versions of BattMo objects
 using ForwardDiff: ForwardDiff
 
 
@@ -34,7 +35,6 @@ using Jutul: plot_multimodel_interactive
 # ─────────────────────────────────────────────────────────────────────────────
 using Jutul: solve_adjoint_sensitivities, optimization_config, setup_parameter_optimization
 using Jutul: devectorize_variables!
-using Jutul.LBFGS: unit_box_bfgs
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 🧮 Mathematical & Computational Tools
@@ -42,7 +42,7 @@ using Jutul.LBFGS: unit_box_bfgs
 using Polynomials: fit, coeffs, Polynomial        # Polynomial fitting & manipulation
 using LinearAlgebra: LinearAlgebra                               # Linear algebra operations
 using SparseArrays: AbstractSparseMatrixCSC, SparseMatrixCSC
-using SparseArrays: require_one_based_indexing, getcolptr, rowvals, nzrange, nonzeros        # Sparse matrix support
+using SparseArrays: require_one_based_indexing, getcolptr, rowvals, nzrange, nonzeros, nnz, sparse        # Sparse matrix support
 using StaticArrays                                # Static-sized arrays
 using Statistics                                  # Basic statistical functions
 
@@ -153,7 +153,8 @@ using Jutul: get_submodel_offsets, submodels_symbols
 # ─────────────────────────────────────────────────────────────────────────────
 using Jutul: JutulPreconditioner
 using Jutul: LinearizedSystem, LinearOperator
-using Jutul: LUSolver
+using Jutul: KLUSolver, LUSolver
+using KLU: KLU                                    # Loads Jutul's KLUSolver extension
 using Jutul: NoRelaxation, SimpleRelaxation
 using Jutul: TimestepSelector
 
@@ -229,6 +230,9 @@ include("input/calculator.jl")
 
 include("input/defaults/cell_parameters/function_parameters_chayambuka_2022.jl")
 include("input/defaults/cell_parameters/function_parameters_xu_2015.jl")
+include("input/bpx.jl")
+using .BPX: write_bpx
+export write_bpx
 
 include("models/thermal.jl")
 include("models/temperature_dependence.jl")
@@ -238,6 +242,7 @@ include("models/current_collector.jl")
 include("models/ocp.jl")
 include("models/activematerial.jl")
 include("models/sei_layer.jl")
+include("models/ocp_hysteresis.jl")
 include("models/external_circuit/terminations.jl")
 include("models/external_circuit/control_steps.jl")
 include("models/external_circuit/protocol.jl")
@@ -247,10 +252,12 @@ include("models/external_circuit/step_switching.jl")
 include("models/external_circuit/time_stepping.jl")
 include("models/battery_cross_terms.jl") # Works now
 include("models/battery_utils.jl")
+include("models/device_adapt.jl")
 
 include("utils/assembly.jl")
 
 include("simulation/simulation.jl")
+include("simulation/execution_backend.jl")
 include("simulation/simulation_utils.jl")
 include("simulation/simulation_wrappers.jl")
 
@@ -263,11 +270,13 @@ include("output/output_format.jl")
 include("output/meta_data/variables.jl")
 include("output/printer.jl")
 
+include("plotting/component_colors.jl")
 include("plotting/makie_ext.jl")
 include("plotting/3d.jl")
 include("plotting/1d.jl")
 
 include("solver/linsolve.jl")
+include("solver/particle_schur.jl")
 
 include("grid/tensor_tools.jl")
 include("grid/remove_cells.jl")
@@ -276,11 +285,12 @@ include("grid/grid_utils.jl")
 
 
 include("solver/solver_as_preconditioner_system.jl")
-include("solver/precondgenneral.jl")
+include("solver/precondgeneral.jl")
 include("solver/sparse_utils.jl")
 include("calibration/calibration.jl")
 include("calibration/calibration_utils.jl")
 include("calibration/equilibrium_calibration.jl")
+include("calibration/sequential_calibration.jl")
 
 include("tools/print_info.jl")
 

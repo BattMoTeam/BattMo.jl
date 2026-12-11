@@ -193,34 +193,18 @@ function effective_net_reaction_overpotential(
     return sgn * eta_mag
 end
 
-function eval_ocp_from_system(system, c::Real, T::Real)
-    params = system.params
-    ocp_fun = system[:ocp_func]
+function eval_ocp_from_system(system, c::Real, T::Real; hysteresis_state = nothing)
     cmax = system[:maximum_concentration]
     refT = get_reference_temperature(system)
     c_clamped = clamp(c, 1.0e-12, cmax - 1.0e-12)
 
-    if haskey(params, :ocp_funcconstant)
-        return ocp_fun
-    elseif haskey(params, :ocp_funcdata)
-        return ocp_fun(c_clamped / cmax)
+    # With OCP hysteresis the electrode is on the blend of its branches at its hysteresis state.
+    if !isnothing(hysteresis_state) && system isa ActiveMaterial && has_ocp_hysteresis(system)
+        return hysteretic_ocp(system.params, c_clamped, T, hysteresis_state)
     end
 
-    # Handle several OCP function signatures used across parameter definitions.
-    for candidate in (
-            () -> ocp_fun(c_clamped, T, refT, cmax),
-            () -> ocp_fun(c_clamped, T, cmax),
-            () -> ocp_fun(c_clamped, T),
-            () -> ocp_fun(c_clamped),
-        )
-        try
-            return candidate()
-        catch err
-            err isa MethodError || rethrow(err)
-        end
-    end
-
-    error("Failed to evaluate OCP function for concentration $c_clamped and temperature $T.")
+    # Every kind of open-circuit potential takes the arguments (c, T, refT, cmax).
+    return system[:ocp_func](c_clamped, T, refT, cmax)
 end
 
 """
@@ -233,6 +217,8 @@ The decomposition is based on interface values and reconstructs:
 `Voltage ≈ OCV_avg + η_conc,solid,pos + η_conc,solid,neg + η_pos + η_neg + Δϕ_e,conc + Δϕ_e,ohm + Δϕ_s,pos + Δϕ_s,neg (+ η_SEI) + Residual`
 
 where each term is returned as a time series.
+`OCV_avg` uses shell-volume-weighted concentrations in the separator-adjacent particles,
+not concentrations averaged across the entire electrodes.
 """
 function compute_voltage_breakdown(output::SimulationOutput)
 
@@ -282,6 +268,8 @@ function compute_voltage_breakdown(output::SimulationOutput)
     c_p_part = get_state("PositiveElectrodeActiveMaterialParticleConcentration"; required = false)
     T_n = get_state("NegativeElectrodeActiveMaterialTemperature"; required = false)
     T_p = get_state("PositiveElectrodeActiveMaterialTemperature"; required = false)
+    h_n = get_state("NegativeElectrodeActiveMaterialHysteresisState"; required = false)
+    h_p = get_state("PositiveElectrodeActiveMaterialHysteresisState"; required = false)
 
     nsteps = min(
         length(time_series["Time"]),
@@ -323,6 +311,16 @@ function compute_voltage_breakdown(output::SimulationOutput)
 
     ne_system = output.model.multimodel[:NegativeElectrodeActiveMaterial].system
     pe_system = output.model.multimodel[:PositiveElectrodeActiveMaterial].system
+
+    has_particle_profiles = !isnothing(c_n_part) && !isnothing(c_p_part) &&
+        ndims(c_n_part) == 3 && ndims(c_p_part) == 3
+    if has_particle_profiles
+        # Use the same spherical shell volumes as the particle mass balance.
+        negative_shell_volumes = ne_system.discretization[:vols]
+        positive_shell_volumes = pe_system.discretization[:vols]
+        negative_shell_weights = negative_shell_volumes ./ sum(negative_shell_volumes)
+        positive_shell_weights = positive_shell_volumes ./ sum(positive_shell_volumes)
+    end
 
     ne_params = ne_system.params
     pe_params = pe_system.params
@@ -371,8 +369,8 @@ function compute_voltage_breakdown(output::SimulationOutput)
         cmax_n > 0 &&
         isfinite(cmax_p) &&
         cmax_p > 0 &&
-        (bv_ne != "Chayambuka") &&
-        (bv_pe != "Chayambuka")
+        !(bv_ne isa ChayambukaButlerVolmer) &&
+        !(bv_pe isa ChayambukaButlerVolmer)
 
     t_plus = output.input["CellParameters"]["Electrolyte"]["TransferenceNumber"]
     F = FARADAY_CONSTANT
@@ -408,17 +406,19 @@ function compute_voltage_breakdown(output::SimulationOutput)
         eta_n_total = phi_n_sep - phi_e_n - U_n
         eta_p_total = phi_p_sep - phi_e_p - U_p
 
-        if !isnothing(c_n_part) && !isnothing(c_p_part) && ndims(c_n_part) == 3 && ndims(c_p_part) == 3
-            cn_profile = vec(c_n_part[i, ne_sep_idx, :])
-            cp_profile = vec(c_p_part[i, pe_sep_idx, :])
-            cn_avg = mean_finite(cn_profile)
-            cp_avg = mean_finite(cp_profile)
+        if has_particle_profiles
+            cn_profile = @view c_n_part[i, ne_sep_idx, :]
+            cp_profile = @view c_p_part[i, pe_sep_idx, :]
+            cn_avg = LinearAlgebra.dot(negative_shell_weights, cn_profile)
+            cp_avg = LinearAlgebra.dot(positive_shell_weights, cp_profile)
 
             Tn_loc = isnothing(T_n) ? 298.15 : T_n[i, ne_sep_idx]
             Tp_loc = isnothing(T_p) ? 298.15 : T_p[i, pe_sep_idx]
 
-            U_n_avg = eval_ocp_from_system(ne_system, cn_avg, Tn_loc)
-            U_p_avg = eval_ocp_from_system(pe_system, cp_avg, Tp_loc)
+            hn_loc = isnothing(h_n) ? nothing : h_n[i, ne_sep_idx]
+            hp_loc = isnothing(h_p) ? nothing : h_p[i, pe_sep_idx]
+            U_n_avg = eval_ocp_from_system(ne_system, cn_avg, Tn_loc; hysteresis_state = hn_loc)
+            U_p_avg = eval_ocp_from_system(pe_system, cp_avg, Tp_loc; hysteresis_state = hp_loc)
 
             ocv_average[i] = U_p_avg - U_n_avg
             conc_solid_pos[i] = U_p - U_p_avg
@@ -550,6 +550,8 @@ Computes key performance metrics from a battery simulation output, either global
   - `ChargeEnergy` (Wh)
   - `RoundTripEfficiency` (%)
 - Constructs and returns a dictionary of requested metrics (or all metrics by default).
+- Returns an empty dictionary when no states were accepted or the controller has no cycle metrics.
+  Explicitly requesting an unavailable metric still raises an error.
 
 # Returns
 A `NamedTuple` where each field is a vector containing the computed metric values (one value per cycle, or globally if no cycles are detected). Possible fields include:
@@ -576,6 +578,11 @@ function get_output_metrics(
         metrics::Union{Nothing, Vector{String}} = nothing,
     )
     states = jutul_output[:states]
+
+    if isempty(states)
+        # A failed first timestep must still allow returning an incomplete SimulationOutput.
+        return select_output_metrics(Dict{String, Any}(), metrics)
+    end
 
     cycle_array = [state[:Control][:Controller].cycle_count for state in states]
 
@@ -633,11 +640,27 @@ function get_output_metrics(
         "RoundTripEfficiency" => round_trip_efficiency,
     )
 
-    # Return only requested metrics or all
+    return select_output_metrics(available_quantities, metrics)
+end
+
+"""
+Return the requested metrics from the available ones, or all of them if `metrics` is `nothing`.
+"""
+function select_output_metrics(available_quantities, metrics)
     if isnothing(metrics)
         return available_quantities
     else
-        return Dict(q => get(available_quantities, q, error("Metric \"$q\" is not available. Available metrics are: $(join(keys(available_quantities), ", "))")))
+        for quantity in metrics
+            if !haskey(available_quantities, quantity)
+                if isempty(available_quantities)
+                    available_names = "none"
+                else
+                    available_names = join(sort!(collect(keys(available_quantities))), ", ")
+                end
+                error("Metric \"$quantity\" is not available. Available metrics are: $available_names")
+            end
+        end
+        return Dict(quantity => available_quantities[quantity] for quantity in metrics)
     end
 end
 
@@ -696,9 +719,8 @@ function get_output_states(
 
     # Initialize available quantities (consistent key type = String)
     if input["ModelSettings"]["ModelFramework"] == "P2D"
-        padded_states = get_padded_states(jutul_output)
         x = get_x_coords(jutul_output.multimodel)
-        output_data = extract_spatial_data(padded_states)
+        output_data = extract_spatial_data(jutul_output[:states]; layout = padded_cell_layout(jutul_output.multimodel))
         component_positions = get_component_positions_1d(grids)
 
         available_quantities = Dict{String, Any}(
@@ -878,7 +900,14 @@ function get_r_coords(input::FullSimulationInput)
 end
 
 
-function extract_spatial_data(states::Vector)
+"""
+    extract_spatial_data(states::Vector; layout = nothing)
+
+Spatially resolved output quantities as arrays with time as the first dimension. With a
+`layout` from `padded_cell_layout`, the fields of the 1D components are placed in the cells of a
+common grid and padded with NaN outside their component.
+"""
+function extract_spatial_data(states::Vector; layout = nothing)
     # Map from quantity names to symbol chains used to extract data
     var_map = Dict(
         "NegativeElectrodeActiveMaterialSurfaceConcentration" => [:NegativeElectrodeActiveMaterial, :SurfaceConcentration],
@@ -899,6 +928,8 @@ function extract_spatial_data(states::Vector)
         "PositiveElectrodeActiveMaterialTemperature" => [:PositiveElectrodeActiveMaterial, :Temperature],
         "NegativeElectrodeActiveMaterialOpenCircuitPotential" => [:NegativeElectrodeActiveMaterial, :OpenCircuitPotential],
         "PositiveElectrodeActiveMaterialOpenCircuitPotential" => [:PositiveElectrodeActiveMaterial, :OpenCircuitPotential],
+        "NegativeElectrodeActiveMaterialHysteresisState" => [:NegativeElectrodeActiveMaterial, :HysteresisState],
+        "PositiveElectrodeActiveMaterialHysteresisState" => [:PositiveElectrodeActiveMaterial, :HysteresisState],
         "NegativeElectrodeActiveMaterialCharge" => [:NegativeElectrodeActiveMaterial, :Charge],
         "NegativeElectrodeCurrentCollectorCharge" => [:NegativeElectrodeCurrentCollector, :Charge],
         "ElectrolyteCharge" => [:Electrolyte, :Charge],
@@ -924,50 +955,15 @@ function extract_spatial_data(states::Vector)
 
     output_data = Dict{String, Any}()
 
-    for q in keys(var_map)
-
-        # Validate if the quantity exists in the known map
-        @assert haskey(var_map, q) "Quantity \"$q\" is not a valid or supported variable."
-
-        # Check if the variable actually exists in the first state
-        chain = var_map[q]
-        try
-            _ = foldl(getindex, chain; init = states[1])
-        catch
-            # Skip quantity if not available
+    for (q, chain) in var_map
+        if isnothing(layout)
+            data = stacked_state_values(states, chain)
+        else
+            data = padded_state_values(states, chain, layout)
+        end
+        # Skip quantities that are not available
+        if isnothing(data)
             continue
-        end
-
-
-        # Extract one sample to determine shape
-
-        sample = foldl(getindex, chain; init = states[1])
-        nt = length(states)
-        sample_dims = size(sample)
-        nd = ndims(sample)
-
-        # Preallocate array with shape (nt, ...)
-        data = Array{eltype(sample)}(undef, (nt, sample_dims...))
-
-        # Fill the array using appropriate slicing
-        for (i, state) in enumerate(states)
-            value = foldl(getindex, chain; init = state)
-
-            if nd == 0
-                data[i] = value
-            elseif nd == 1
-                data[i, :] = value
-            elseif nd == 2
-                data[i, :, :] = value
-            else
-                error("Unsupported number of dimensions: $nd")
-            end
-        end
-
-
-        if nd == 2
-            perm = (1, reverse(2:(nd + 1))...)  # Keep time as first dim, reverse the rest
-            data = permutedims(data, perm)
         end
 
         if size(data, 2) == 1
@@ -981,6 +977,74 @@ function extract_spatial_data(states::Vector)
     return output_data
 end
 
+function stacked_state_values(states, chain)
+    # Check if the variable actually exists in the first state
+    sample = try
+        foldl(getindex, chain; init = states[1])
+    catch
+        return nothing
+    end
+
+    nt = length(states)
+    sample_dims = size(sample)
+    nd = ndims(sample)
+
+    # Preallocate array with shape (nt, ...)
+    data = Array{eltype(sample)}(undef, (nt, sample_dims...))
+
+    # Fill the array using appropriate slicing
+    for (i, state) in enumerate(states)
+        value = foldl(getindex, chain; init = state)
+
+        if nd == 0
+            data[i] = value
+        elseif nd == 1
+            data[i, :] = value
+        elseif nd == 2
+            data[i, :, :] = value
+        else
+            error("Unsupported number of dimensions: $nd")
+        end
+    end
+
+    if nd == 2
+        perm = (1, reverse(2:(nd + 1))...)  # Keep time as first dim, reverse the rest
+        data = permutedims(data, perm)
+    end
+    return data
+end
+
+function padded_state_values(states, chain, layout)
+    model_key, field = chain
+    cells = get(layout.cells, model_key, nothing)
+    # States reduced by a Jutul output_function can lack submodels; their quantities are
+    # then not output.
+    if isempty(states) || isnothing(cells) || !haskey(states[1], model_key) || !haskey(states[1][model_key], field)
+        return nothing
+    end
+    return padded_state_values(states, model_key, field, cells, layout.number_of_cells, states[1][model_key][field])
+end
+
+# Function barrier: the type of the field in all states is known from the first one.
+function padded_state_values(states, model_key, field, cells, number_of_cells, sample::T) where {T}
+    nt = length(states)
+    if sample isa AbstractVector && length(sample) == length(cells)
+        data = fill(NaN, nt, number_of_cells)
+        for (i, state) in enumerate(states)
+            data[i, cells] = state[model_key][field]::T
+        end
+    elseif sample isa AbstractMatrix && size(sample, 2) == length(cells)
+        # Particle fields: time, cell and radial position
+        data = fill(NaN, nt, number_of_cells, size(sample, 1))
+        for (i, state) in enumerate(states)
+            data[i, cells, :] = transpose(state[model_key][field]::T)
+        end
+    else
+        return nothing
+    end
+    return data
+end
+
 
 function get_x_coords(model::MultiModel{:IntercalationBattery})
 
@@ -990,9 +1054,13 @@ function get_x_coords(model::MultiModel{:IntercalationBattery})
     return primitives.points[:, 1]
 end
 
-function get_padded_states(jutul_output::NamedTuple)
-    multimodel = jutul_output.multimodel
-    states = jutul_output[:states]
+"""
+    padded_cell_layout(multimodel)
+
+Placement of the 1D components of a P2D model in the common output grid: the cell range of
+every component and the total number of cells.
+"""
+function padded_cell_layout(multimodel)
     supported_model_keys = (
         :NegativeElectrodeCurrentCollector,
         :NegativeElectrodeActiveMaterial,
@@ -1000,38 +1068,15 @@ function get_padded_states(jutul_output::NamedTuple)
         :PositiveElectrodeActiveMaterial,
         :PositiveElectrodeCurrentCollector,
     )
-    model_keys = [k for k in supported_model_keys if haskey(multimodel.models, k)]
-
-    n = length(model_keys)
-    ncells = Dict{Symbol, Any}()
-    active = BitArray(undef, n)
-    active .= false
-    total_number_of_cells = 0
-    for (i, k) in enumerate(model_keys)
-        pp = physical_representation(multimodel[k].data_domain)
-        if pp isa ExternalCircuitDomain
-            keep = false
-        else
-            gg = multimodel[k].domain.representation
-            nc = maximum(size(gg[:volumes]))
-            ncells[k] = nc
-            keep = true
+    ncells = Dict{Symbol, Int}()
+    for k in supported_model_keys
+        if haskey(multimodel.models, k) && !(physical_representation(multimodel[k].data_domain) isa ExternalCircuitDomain)
+            ncells[k] = maximum(size(multimodel[k].domain.representation[:volumes]))
         end
-        active[i] = keep
     end
-    model_keys = model_keys[active]
 
-    # Setup some dicts
-    padded_state = Dict{Symbol, Any}()
     start_idx = Dict{Symbol, Int}()
-    end_idx = Dict{Symbol, Int}()
-    for k in model_keys
-        padded_state[k] = Dict{Symbol, Any}()
-    end
-
-    # Get start indices
-    # mykeys = [:NegativeElectrodeCurrentCollector, :NegativeElectrodeActiveMaterial, :Electrolyte, :PositiveElectrodeActiveMaterial, :PositiveElectrodeCurrentCollector]
-    if :NegativeElectrodeCurrentCollector in model_keys
+    if haskey(ncells, :NegativeElectrodeCurrentCollector)
         start_idx[:NegativeElectrodeCurrentCollector] = 1
         start_idx[:NegativeElectrodeActiveMaterial] = ncells[:NegativeElectrodeCurrentCollector] + 1
     else
@@ -1041,48 +1086,12 @@ function get_padded_states(jutul_output::NamedTuple)
     start_idx[:Electrolyte] = start_idx[:NegativeElectrodeActiveMaterial]
     start_idx[:PositiveElectrodeActiveMaterial] = ncells[:Electrolyte] - ncells[:PositiveElectrodeActiveMaterial] + 1
 
-    if :PositiveElectrodeCurrentCollector in model_keys
+    if haskey(ncells, :PositiveElectrodeCurrentCollector)
         start_idx[:PositiveElectrodeCurrentCollector] = ncells[:Electrolyte] + 1
     end
 
-    for k in model_keys
-        end_idx[k] = start_idx[k] + ncells[k] - 1
-    end
-
-
-    total_number_of_cells = maximum(values(end_idx))
-
-    padded_states = Vector{Any}(undef, size(states))
-    # Find all possible state fields
-
-    for (i, state) in enumerate(states)
-        padded_state = Dict{Symbol, Any}()
-        for model_key in model_keys
-            nc = ncells[model_key]
-            padded_model_state = Dict{Symbol, Any}()
-            for (k, v) in state[model_key]
-                valid_vector = v isa AbstractVector && length(v) == nc
-                valid_matrix = v isa AbstractMatrix && size(v, 2) == nc
-
-                if valid_vector
-                    data = zeros(total_number_of_cells)
-                    data .= NaN
-                    data[start_idx[model_key]:end_idx[model_key]] = state[model_key][k]
-                elseif valid_matrix
-                    data = zeros(size(v, 1), total_number_of_cells)
-                    data .= NaN
-                    data[:, start_idx[model_key]:end_idx[model_key]] = state[model_key][k]
-                end
-
-                padded_model_state[k] = data
-            end
-            padded_state[model_key] = padded_model_state
-        end
-
-        padded_states[i] = padded_state
-    end
-    return padded_states
-
+    cells = Dict(k => start_idx[k]:(start_idx[k] + ncells[k] - 1) for k in keys(ncells))
+    return (cells = cells, number_of_cells = maximum(last, values(cells)))
 end
 
 function extract_time_series_data(jutul_output::NamedTuple)

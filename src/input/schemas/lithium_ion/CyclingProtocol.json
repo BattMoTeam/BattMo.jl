@@ -7,11 +7,13 @@
             "type": "string",
             "enum": [
                 "CC",
-                "cccv",
+                "CCCV",
                 "Function",
-                "InputCurrentSeries"
+                "InputCurrentSeries",
+                "Rest",
+                "Sequence"
             ],
-            "description": "Type of cycling procedure used to cycle a cell. E.g., Constant Current ('CC'), Constant Current - Constant Voltage ('cccv'), a custom Function, or a prescribed current time series ('InputCurrentSeries')."
+            "description": "Type of cycling procedure used to cycle a cell. E.g., Constant Current ('CC'), Constant Current - Constant Voltage ('CCCV'), a custom Function, a prescribed current time series ('InputCurrentSeries'), a rest step ('Rest'), or an ordered sequence of supported steps ('Sequence')."
         },
         "TotalTime": {
             "type": "number",
@@ -75,6 +77,17 @@
             "unit_name": "emmo:UnitOne",
             "unit_iri": "https://w3id.org/emmo#EMMO_5ebd5e01_0ed3_49a2_a30d_cd05cbe72978"
         },
+        "RateCapacity": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 100.0,
+            "description": "Capacity used to convert C-rates to currents in a Sequence protocol. If omitted, the model-computed cell capacity is used.",
+            "context_type": "NominalCapacity",
+            "context_type_iri": "https://w3id.org/emmo/domain/electrochemistry#electrochemistry_8abde9d0_84f6_4b4f_a87e_86028a397100",
+            "unit": "Ah",
+            "unit_name": "emmo:AmpereHour",
+            "unit_iri": "https://w3id.org/emmo#AmpereHour"
+        },
         "LowerVoltageLimit": {
             "type": "number",
             "minimum": 0.0,
@@ -104,6 +117,14 @@
             "description": "A control limit placed on the rate of change of the electric current (dI/dt) in a constant-voltage step.",
             "context_type_iri": "https://w3id.org/emmo/domain/electrochemistry#electrochemistry_71f10616_15eb_4dc4_bc8d_ffaac3838af2",
             "unit": "A·s⁻¹"
+        },
+        "CVCurrentCutoff": {
+            "type": "number",
+            "minimum": 0.0,
+            "description": "Absolute current cutoff used to leave a constant-voltage charge step.",
+            "unit": "A",
+            "unit_name": "emmo:Ampere",
+            "unit_iri": "https://w3id.org/emmo#Ampere"
         },
         "VoltageChangeLimit": {
             "type": "number",
@@ -136,6 +157,32 @@
             "minItems": 1,
             "description": "Current values corresponding to each time point in the InputCurrentSeries protocol, in amperes. Positive values indicate discharge; negative values indicate charge.",
             "unit": "A"
+        },
+        "Duration": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 1000000000.0,
+            "description": "Duration of a rest protocol or rest sequence step, in seconds. In a CC or CCCV sequence step, an optional time limit: the step ends after this time unless its own end condition comes first. With ramp-up, part of the charge of a CC step passes at the start of the next step, as the current ramps from the CC value.",
+            "unit": "s"
+        },
+        "VoltageTolerance": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 0.1,
+            "description": "Relative width of the band around the voltage limit of a CC sequence step in which a time step may end the step (default 1e-4). A wider band helps when the voltage changes fast near an empty or full electrode.",
+            "unit": "1"
+        },
+        "EndAfterConstantVoltage": {
+            "type": "boolean",
+            "description": "If true, a CCCV sequence step that starts with a charge ends when the current of its constant-voltage phase reaches CVCurrentCutoff, instead of going on to discharge. Requires CVCurrentCutoff."
+        },
+        "Steps": {
+            "type": "array",
+            "items": {
+                "type": "object"
+            },
+            "minItems": 1,
+            "description": "Ordered list of cycling protocol steps used by the Sequence protocol. Each step is a dictionary with the keys of its protocol; CC and CCCV steps may have a Duration, CC steps a VoltageTolerance, and CCCV steps EndAfterConstantVoltage."
         }
     },
     "required": [
@@ -273,6 +320,34 @@
                     "Currents",
                     "LowerVoltageLimit",
                     "UpperVoltageLimit"
+                ]
+            }
+        },
+        {
+            "if": {
+                "properties": {
+                    "Protocol": {
+                        "const": "Rest"
+                    }
+                }
+            },
+            "then": {
+                "required": [
+                    "Duration"
+                ]
+            }
+        },
+        {
+            "if": {
+                "properties": {
+                    "Protocol": {
+                        "const": "Sequence"
+                    }
+                }
+            },
+            "then": {
+                "required": [
+                    "Steps"
                 ]
             }
         }

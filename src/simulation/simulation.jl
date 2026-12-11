@@ -26,7 +26,7 @@ Constructs a `Simulation` object that sets up and validates all necessary compon
 - `simulation_settings::SimulationSettings` (optional): Configuration settings controlling solver behavior, time stepping, etc. If not provided, default settings are generated based on the model.
 - `time_steps` (optional): A pre-computed array of time steps to use for the simulation. If `nothing` (default), time steps are computed from the cycling protocol and simulation settings.
 - `state0` (optional): A pre-computed initial state to use for the simulation. If `nothing` (default), the initial state is computed from the model and cycling protocol.
-- `output_all_secondary_variables::Bool` (optional): If `true`, all secondary variables (e.g. `SolidDiffFlux`, `DmuDc`, `ChemCoef`) are included in the simulation output states. This makes the output states directly usable as `initial_state` for subsequent simulations. Default is `false`.
+- `output_all_secondary_variables::Bool` (optional): If `true`, include all secondary variables (e.g. `SolidDiffFlux`, `DmuDc`, `ChemCoef`) in output states. Default is `false`; missing secondary fields are initialized when an output state is reused as `initial_state` in a subsequent simulation.
 
 # Behavior
 - Validates `model`, `cell_parameters`, `cycling_protocol`, and `simulation_settings`.
@@ -182,6 +182,14 @@ function simulation_configuration(model, input)
     # Setup simulation
     model, parameters = setup_model!(model, input, grids, couplings; global_maps)
 
+    # The parameter functions are called directly. A function loaded from a file above is newer than this
+    # call, so the configuration continues in the latest world.
+    return Base.invokelatest(finish_simulation_configuration, model, input, grids, couplings, global_maps, parameters)
+
+end
+
+function finish_simulation_configuration(model, input, grids, couplings, global_maps, parameters)
+
     # Setup initial state
     initial_state = setup_initial_state(input, model)
 
@@ -284,6 +292,7 @@ end
 			  info_level = 0,
 			  end_report = info_level > -1,
 			  include_initial_state = false,
+			  expand_substates = false,
 			  kwargs...)
 
 Solves a battery `Simulation` problem by executing the simulation workflow defined in `solve_simulation`.
@@ -298,6 +307,11 @@ Solves a battery `Simulation` problem by executing the simulation workflow defin
   prepended to the output time series (`Time`, `Voltage`, `Current`, capacity, etc.).
   This eliminates the gap between the initial condition and the first solver output,
   improving plots and RMSE comparisons when restarting from a saved state.  Default is `false`.
+- `expand_substates::Bool` (optional): If `true`, the returned BattMo output is sampled at
+  every accepted solver substate instead of only at report timesteps. The output format is
+  unchanged; time-dependent arrays simply contain more time points, and
+  `jutul_output.report_indices` locates the report timesteps among them. Overrides the
+  `ExpandSubstates` solver setting, which defaults to `false`.
 - `kwargs...`: Additional keyword arguments forwarded to `solve_simulation`.
 
 # Behavior
@@ -353,7 +367,10 @@ function solve(
         )
     end
 
-    return solve_simulation(
+    # The parameter functions are called directly: run in the latest world, in case some were defined
+    # after the caller of solve was compiled (functions loaded from files when the Simulation was built).
+    return Base.invokelatest(
+        solve_simulation,
         problem;
         solver_settings,
         logger,
@@ -405,8 +422,10 @@ function solve_simulation(
         solver_settings,
         logger = nothing,
         include_initial_state = false,
+        expand_substates = nothing,
         validate::Bool = true,
         accept_invalid::Bool = false,
+        execution_backend = nothing,
         kwargs...,
     )
 
@@ -423,6 +442,12 @@ function solve_simulation(
     cycling_protocol = sim.cycling_protocol
     global_maps = sim.global_maps
 
+    # The keyword overrides the solver setting. A device run transfers the simulator built from the host model.
+    backend = resolve_execution_backend(something(execution_backend, get(solver_settings, "ExecutionBackend", "CPU")))
+    if !isnothing(backend)
+        check_device_support(model)
+        simulator = device_simulator(simulator, backend)
+    end
 
     # Setup solver configuration
     cfg = solver_configuration(
@@ -436,11 +461,18 @@ function solve_simulation(
         ),
         parameters;
         solver_settings,
+        rampup_steps = get(simulation_settings, "RampUpSteps", nothing),
+        rampup_reference_timestep = get(simulation_settings, "TimeStepDuration", nothing),
         validate,
         accept_invalid,
         logger,
+        expand_substates,
         kwargs...,
     )
+
+    # Jutul stores substates exactly when ExpandSubstates asks for them. Read the flag before
+    # simulating, since keywords passed on to Jutul may change the configuration.
+    expand_substates = cfg[:output_substates]
 
 
     # Setup hook if given
@@ -457,7 +489,27 @@ function solve_simulation(
     end
 
 
-    jutul_states, jutul_reports = simulate(state0, simulator, timesteps; forces = forces, config = cfg, kwargs...)
+    local tmp_states, jutul_reports
+    try
+        tmp_states, jutul_reports = simulate(state0, simulator, timesteps; forces = forces, config = cfg, kwargs...)
+    catch err
+        isnothing(backend) && rethrow()
+        device_error = device_compile_error(err, model)
+        device_error === err && rethrow()
+        throw(device_error)
+    end
+
+    output_states = tmp_states
+    report_indices = collect(eachindex(tmp_states))
+    if expand_substates
+        expanded = expand_report_states(tmp_states)
+        output_states = expanded.states
+        report_indices = expanded.report_indices
+        # The expanded list replaces the nesting.
+        for state in output_states
+            pop!(state, :substates, nothing)
+        end
+    end
 
 
     # perfom decoupled thermal simulation if needed
@@ -468,13 +520,20 @@ function solve_simulation(
         thermal_parameters = thermal_sim.parameters
         thermal_model = thermal_sim.model
 
-        decoupled_thermal_states = solve_decoupled_thermal_model(model, cycling_protocol, thermal_parameters, parameters, thermal_model, jutul_states, global_maps, timesteps)
+        thermal_timesteps = if expand_substates
+            diff(vcat(0.0, [state[:Control][:Controller].time for state in output_states]))
+        else
+            timesteps
+        end
+        decoupled_thermal_states = solve_decoupled_thermal_model(model, cycling_protocol, thermal_parameters, parameters, thermal_model, output_states, global_maps, thermal_timesteps)
 
 
-        # Add decoupled thermal states to the jutul_states
-        for i in eachindex(jutul_states)
-            jutul_states[i][:ThermalModel] = decoupled_thermal_states[i][:state]
-            jutul_reports[i][:ThermalModel] = decoupled_thermal_states[i][:report]
+        # Add decoupled thermal states to the output states
+        for i in eachindex(output_states)
+            output_states[i][:ThermalModel] = decoupled_thermal_states[i][:state]
+            if !expand_substates
+                jutul_reports[i][:ThermalModel] = decoupled_thermal_states[i][:report]
+            end
         end
 
 
@@ -482,10 +541,11 @@ function solve_simulation(
 
 
     jutul_output = (
-        states = jutul_states,
+        states = output_states,
         reports = jutul_reports,
         solver_configuration = cfg,
         multimodel = model.multimodel,
+        report_indices = report_indices,
     )
 
 
@@ -503,7 +563,7 @@ function solve_simulation(
     # Optionally include the initial state as the first data point
     if include_initial_state
         jutul_output_for_ts = (
-            states = vcat([deepcopy(state0)], jutul_states),
+            states = vcat([deepcopy(state0)], output_states),
             reports = jutul_reports,
             solver_configuration = cfg,
             multimodel = model.multimodel,
@@ -553,7 +613,7 @@ function overwrite_solver_settings_kwargs!(solver_settings; kwargs...)
 
                     if !isnothing(value) && !ismissing(value)
 
-                        if key == :TimeStepSelectors
+                        if key == "TimeStepSelectors"
                             if isa(value, String)
                                 solver_settings[dict_key][key] = value
                             else
@@ -561,7 +621,7 @@ function overwrite_solver_settings_kwargs!(solver_settings; kwargs...)
                                 timestep_selectors = value
                             end
 
-                        elseif key == :Relaxation
+                        elseif key == "Relaxation"
                             if isa(value, String)
                                 solver_settings[dict_key][key] = value
                             else
@@ -598,6 +658,7 @@ function kwarg_dict(; kwargs...)
         "NonLinearSolver" => Dict(
             "MaxTimestepCuts" => get(kwargs, :max_timestep_cuts, nothing),
             "MaxTimestep" => get(kwargs, :max_timestep, nothing),
+            "MinTimestep" => get(kwargs, :min_timestep, nothing),
             "TimestepMaxIncrease" => get(kwargs, :timestep_max_increase, nothing),
             "TimestepMaxDecrease" => get(kwargs, :timestep_max_decrease, nothing),
             "MaxResidual" => get(kwargs, :max_residual, nothing),
@@ -631,7 +692,7 @@ function kwarg_dict(; kwargs...)
             "OutputReports" => get(kwargs, :output_reports, nothing),
             "InMemoryReports" => get(kwargs, :in_memory_reports, nothing),
             "ReportLevel" => get(kwargs, :report_level, nothing),
-            "OutputSubstates" => get(kwargs, :output_substates, nothing),
+            "ExpandSubstates" => get(kwargs, :expand_substates, nothing),
         ),
     )
 
@@ -670,6 +731,8 @@ function solver_configuration(
         parameters;
         use_model_scaling::Bool = true,
         solver_settings,
+        rampup_steps = nothing,
+        rampup_reference_timestep = nothing,
         logger = nothing,
         validate::Bool = true,
         accept_invalid::Bool = false,
@@ -708,28 +771,48 @@ function solver_configuration(
     linear_solver_dict = solver_settings["LinearSolver"]
     output = solver_settings["Output"]
     verbose = solver_settings["Verbose"]
+    expand_substates_setting = get(output, "ExpandSubstates", false)
 
     relaxation = non_linear_solver["Relaxation"]
     if relaxation == "NoRelaxation"
         relax = NoRelaxation()
     elseif relaxation == "SimpleRelaxation"
         relax = SimpleRelaxation()
+    elseif relaxation == "UserDefined"
+        relax = overwritten_settings.relaxation
     else
         error("Relaxation method $(relaxation) not recognized. Only 'NoRelaxation' and 'SimpleRelaxation' are currently implemented.")
     end
 
     timestep_selector = non_linear_solver["TimeStepSelectors"]
     if timestep_selector == "TimestepSelector"
-        # The second selector makes the time stepping land on the breakpoints of the control steps
-        timesel = [TimestepSelector(), ControlStepTimestepSelector()]
+        timesel = Jutul.AbstractTimestepSelector[TimestepSelector()]
+    elseif timestep_selector == "UserDefined"
+        # Copy, since the control selectors are added below.
+        timesel = Jutul.AbstractTimestepSelector[overwritten_settings.timestep_selectors...]
     else
         error("Timestep selector $(timestep_selector) not recognized. Only 'TimestepSelector' is currently implemented.")
     end
 
+    # The time stepping lands on the breakpoints of the control steps, see time_stepping.jl
+    push!(timesel, ControlStepTimestepSelector())
+
+    # The current ramp at the start of each control step is resolved with RampUpSteps time steps
+    protocol = multimodel[:Control].system.protocol
+    control_ramp_time = control_rampup_time(protocol)
+    if !isnothing(rampup_steps) && rampup_steps > 0 && control_ramp_time > 0
+        push!(timesel, ControlRampTimestepSelector(rampup_steps))
+    end
+
+    on_device = on_device_backend(get_simulator_model(sim))
     if linear_solver_dict["Method"] == "UserDefined"
         linear_solver = overwritten_settings.linear_solver
     else
-        linear_solver = battery_linsolve(linear_solver_dict)
+        linear_solver = battery_linsolve(multimodel, linear_solver_dict; on_device)
+    end
+    # The model of a device simulator holds device data: the Schur solver takes its equation scalings from the host model.
+    if on_device && linear_solver isa ParticleSchurSolver && isnothing(linear_solver.scalings)
+        linear_solver.scalings = get_scalings(multimodel, parameters)
     end
 
     cfg = simulator_config(
@@ -743,6 +826,7 @@ function solver_configuration(
         progress_glyphs = Symbol(verbose["ProgressGlyphs"]),
         max_timestep_cuts = non_linear_solver["MaxTimestepCuts"],
         max_timestep = non_linear_solver["MaxTimestep"],
+        min_timestep = get(non_linear_solver, "MinTimestep", 0.0),
         timestep_max_increase = non_linear_solver["TimestepMaxIncrease"],
         timestep_max_decrease = non_linear_solver["TimestepMaxDecrease"],
         max_residual = non_linear_solver["MaxResidual"],
@@ -764,11 +848,16 @@ function solver_configuration(
         output_path = output["OutputPath"] == "" ? nothing : output["OutputPath"],
         in_memory_reports = output["InMemoryReports"],
         report_level = output["ReportLevel"],
-        output_substates = output["OutputSubstates"],
+        # Jutul stores the substates that ExpandSubstates expands into the output.
+        output_substates = expand_substates_setting,
     )
 
-    if !isempty(non_linear_solver["Tolerances"])
-        cfg[:tolerances] = non_linear_solver["Tolerances"]
+    # Allow the time step to drop to the ramp time step in one go. The ramp selector enforces its limit after Jutul's
+    # clamping anyway (see time_stepping.jl); this keeps Jutul's own bound consistent with it.
+    if !isnothing(rampup_reference_timestep) && !isnothing(rampup_steps) && rampup_steps > 0 && control_ramp_time > 0
+        ramp_dt = Float64(control_ramp_time) / rampup_steps
+        ramp_decrease = ramp_dt / Float64(rampup_reference_timestep)
+        cfg[:timestep_max_decrease] = min(cfg[:timestep_max_decrease], ramp_decrease)
     end
 
     if !isnothing(logger)
@@ -790,17 +879,31 @@ function solver_configuration(
         end
     end
 
+    # Explicit tolerances must override model defaults, including small SEI flux tolerances.
+    for (name, tolerances) in non_linear_solver["Tolerances"]
+        model_name = Symbol(name)
+        if tolerances isa AbstractDict
+            model_tolerances = get!(cfg[:tolerances], model_name, Dict{Symbol, Any}())
+            for (equation, tolerance) in tolerances
+                model_tolerances[Symbol(equation)] = tolerance
+            end
+        else
+            cfg[:tolerances][model_name] = tolerances
+        end
+    end
+
     # The converged states are checked against the termination of the control steps, see check_constraints
     cfg[:tolerances][:global_convergence_check_function] = (model, storage) -> check_constraints(model, storage)
 
     function post_hook(done, report, sim, dt, forces, max_iter, cfg)
 
-        s = get_simulator_storage(sim)
         m = get_simulator_model(sim)
+        # On a device backend, the Control model is evaluated on the host, see control_states
+        control_state, _ = control_states(get_simulator_storage(sim), m)
 
         # The simulation stops once the last control step has terminated. Jutul does not store the state of the time
         # step in which the simulation is stopped, so the output ends with the last state before the termination.
-        report[:stopnow] = experiment_is_finished(m[:Control].system.protocol, s.state.Control.Controller)
+        report[:stopnow] = experiment_is_finished(m[:Control].system.protocol, control_state.Controller)
 
         return (done, report)
 
@@ -840,23 +943,14 @@ function get_scalings(model, parameters)
             model[elde].system.params[:activation_energy_of_diffusion] :
             0.0
 
-        temperature_dependence_model = Symbol(model[elde].system[:setting_temperature_dependence])
+        temperature_dependence = model[elde].system[:setting_temperature_dependence]
 
         refT = get_reference_temperature(model[elde].system)
         T = refT
 
         c_a = 0.5 * cmax
 
-        if isa(rate_func, Real)
-            R0 = temperature_dependent(refT, rate_func, Ea, temperature_dependence_model, refT)
-            # R0 = arrhenius(refT, rate_func, Eak)
-        elseif isa(rate_func, String) || isa(rate_func, Function)
-            R0 = temperature_dependent(refT, rate_func(c_a, T, refT, cmax), Ea, temperature_dependence_model, refT)
-        elseif isa(rate_func, Dict)
-            R0 = temperature_dependent(refT, rate_func(c_a), Ea, temperature_dependence_model, refT)
-        else
-            error("Unsupported type for reaction rate constant function: $(typeof(rate_func))")
-        end
+        R0 = temperature_dependent(refT, rate_func(c_a, T, refT, cmax), Ea, temperature_dependence, refT)
         c_e = 1000.0
         activematerial = model[elde].system
 
@@ -908,9 +1002,11 @@ function get_scalings(model, parameters)
 
             # We use the same scaling as for the coating multiplied by the conductivity ration
             cc = cc_mapping[elde]
-            coef = parameters[cc][:ElectronicConductivity] / parameters[elde][:ElectronicConductivity]
+            # The conductivities are cell vectors: divide one value of each, since `/` of two
+            # vectors is a least-squares solve that returns a dense matrix of both lengths.
+            coef = first(parameters[cc][:ElectronicConductivity]) / first(parameters[elde][:ElectronicConductivity])
 
-            scaling = (model_label = cc, equation_label = :charge_conservation, value = F * coef[1] * volRefs[elde] * RvolRef)
+            scaling = (model_label = cc, equation_label = :charge_conservation, value = F * coef * volRefs[elde] * RvolRef)
             push!(scalings, scaling)
 
         end
@@ -939,9 +1035,20 @@ function get_scalings(model, parameters)
             De = model[elde].system[:ElectronicDiffusionCoefficient]
             ce = model[elde].system[:InterstitialConcentration]
 
-            scaling = (model_label = elde, equation_label = :sei_mass_cons, value = De * ce / L)
+            # Keep the tolerance finite as growth decreases: thickness differences have a roundoff floor.
+            # Use the initial film inventory per hour as the minimum flux reference, including at K = 0.
+            params = model[elde].system.params
+            hour = Jutul.si_unit("hour")
+            film_inventory_rate = params[:StoichiometricCoefficient] * L / (params[:MolarVolume] * hour)
+            sei_flux_scale = max(De * ce / L, film_inventory_rate)
+            scaling = (model_label = elde, equation_label = :sei_mass_cons, value = sei_flux_scale)
             push!(scalings, scaling)
 
+        end
+
+        if has_ocp_hysteresis(model[elde])
+            # The residual is a change of the dimensionless hysteresis state.
+            push!(scalings, (model_label = elde, equation_label = :hysteresis, value = 1.0))
         end
 
     end
@@ -971,13 +1078,13 @@ function setup_timesteps(
         if cycling_protocol["TotalNumberOfCycles"] == 0
 
             if cycling_protocol["InitialControl"] == "discharging"
-                CRate = cycling_protocol["DRate"]
+                rate = cycling_protocol["DRate"]
             else
-                CRate = cycling_protocol["CRate"]
+                rate = cycling_protocol["CRate"]
             end
 
             con = Constants()
-            totalTime = 1.1 * con.hour / CRate
+            totalTime = 1.1 * con.hour / rate
 
             timesteps = setup_uniform_timesteps(input, totalTime)
 
@@ -997,12 +1104,14 @@ function setup_timesteps(
     elseif protocol == "CCCV"
 
         ncycles = cycling_protocol["TotalNumberOfCycles"]
-        DRate = cycling_protocol["DRate"]
         CRate = cycling_protocol["CRate"]
+        # A charge-only sequence step (EndAfterConstantVoltage) has no discharge, and may have no DRate.
+        DRate = get(cycling_protocol, "DRate", 0.0)
 
         con = Constants()
 
-        totalTime = ncycles * 2.5 * (1 * con.hour / CRate + 1 * con.hour / DRate)
+        discharge_time = DRate > 0 ? con.hour / DRate : 0.0
+        totalTime = ncycles * 2.5 * (con.hour / CRate + discharge_time)
 
         timesteps = setup_uniform_timesteps(input, totalTime; split_first_step = false)
 
@@ -1023,6 +1132,38 @@ function setup_timesteps(
     elseif protocol == "Experiment" || protocol == "Generic"
 
         timesteps = setup_uniform_timesteps(input, cycling_protocol["TotalTime"])
+
+    elseif protocol == "Rest"
+
+        totalTime = cycling_protocol["Duration"]
+        dt = simulation_settings["TimeStepDuration"]
+        if haskey(input.model_settings, "RampUp")
+            nr = simulation_settings["RampUpSteps"]
+            timesteps = compute_rampup_timesteps(totalTime, dt, nr)
+        else
+            n = Int64(floor(totalTime / dt))
+            timesteps = repeat([dt], n)
+            dt_final = totalTime - sum(timesteps)
+            if dt_final > 0
+                push!(timesteps, dt_final)
+            end
+        end
+
+    elseif protocol == "Sequence"
+
+        timesteps = Float64[]
+        for step in cycling_protocol["Steps"]
+            step_protocol = CyclingProtocol(
+                merge(
+                    Dict(
+                        "InitialStateOfCharge" => get(cycling_protocol, "InitialStateOfCharge", 0.5),
+                        "TotalNumberOfCycles" => get(step, "TotalNumberOfCycles", step["Protocol"] == "CCCV" ? 1 : 0),
+                    ),
+                    step,
+                )
+            )
+            append!(timesteps, setup_timesteps((cycling_protocol = step_protocol, simulation_settings = simulation_settings, model_settings = input.model_settings)))
+        end
 
     else
 

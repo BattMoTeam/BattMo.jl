@@ -1,12 +1,10 @@
 using Jutul: get_1d_interpolator
 
-function open_circuit_potential_graphite_Xu_2015(c, T, refT, cmax)
+# The open-circuit potentials are tables of the reference potential against the stoichiometry, built once.
+# The entropy change (dU/dT) of the original functions was set to zero, so it is left out.
 
-    """Compute OCP for LFP as function of temperature and concentration"""
-    refT = 298.15
-    theta = c ./ cmax
-
-    data1 = [
+"""Open-circuit potential of graphite (Xu 2015), called as `(c, T, refT, cmax)`."""
+const open_circuit_potential_graphite_Xu_2015 = let data = [
         0.0 1.28683
         0.01 0.65272
         0.02 0.52621
@@ -37,57 +35,11 @@ function open_circuit_potential_graphite_Xu_2015(c, T, refT, cmax)
         0.99 0.01865
         1.0 0.00443
     ]
-
-    x1 = data1[:, 1]
-    y1 = data1[:, 2]
-
-    itp_refOCP = get_1d_interpolator(x1, y1, cap_endpoints = false)
-
-    refOCP = itp_refOCP(theta)
-
-    data2 = [
-        0.01049 3.0e-4
-        0.03146 2.47e-4
-        0.05244 1.95e-4
-        0.07711 1.33e-4
-        0.1006  7.21e-5
-        0.1302  5.09e-5
-        0.145   3.38e-5
-        0.1672  2.46e-6
-        0.2153  -6.32e-5
-        0.2696  -1.36e-4
-        0.3399  -1.55e-4
-        0.3991  -1.45e-4
-        0.4497  -1.25e-4
-        0.4806  -8.22e-5
-        0.5484  -7.41e-5
-        0.6292  -7.31e-5
-        0.7199  -9.32e-5
-        0.76    -1.14e-4
-    ]
-
-    x2 = data2[:, 1]
-    y2 = data2[:, 2]
-
-    itp_dUdT = get_1d_interpolator(x2, y2, cap_endpoints = false)
-    dUdT = itp_dUdT(theta)
-
-    dUdT = 0.0
-
-    ocp = refOCP + (T - refT) * dUdT
-
-    return ocp
-
+    BattMo.StoichiometryTable(get_1d_interpolator(data[:, 1], data[:, 2], cap_endpoints = false))
 end
 
-
-function open_circuit_potential_lfp_Xu_2015(c, T, refT, cmax)
-
-    """Compute OCP for LFP as function of temperature and concentration"""
-    refT = 298.15
-    theta = c ./ cmax
-
-    data1 = [
+"""Open-circuit potential of LFP (Xu 2015), called as `(c, T, refT, cmax)`."""
+const open_circuit_potential_lfp_Xu_2015 = let data = [
         0.0 4.1433
         0.01 3.9121
         0.02 3.7272
@@ -118,55 +70,7 @@ function open_circuit_potential_lfp_Xu_2015(c, T, refT, cmax)
         0.99 2.7312
         1.0 2.5895
     ]
-    x1 = data1[:, 1]
-    y1 = data1[:, 2]
-
-    itp_refOCP = get_1d_interpolator(x1, y1, cap_endpoints = false)
-
-    refOCP = itp_refOCP(theta)
-
-    data2 = [
-        9.51362e-3 -4.04346e-4
-        1.47563e-2 -2.98844e-4
-        1.88127e-2 -2.0775e-4
-        2.96637e-2 -1.51978e-4
-        3.9312e-2 -1.03643e-4
-        4.33465e-2 -3.25336e-6
-        4.85859e-2  1.03643e-4
-        7.50118e-2  2.27735e-5
-        9.8983e-2 -5.20537e-5
-        1.48402e-1 -5.1589e-5
-        1.98433e-1 -5.1589e-5
-        2.46058e-1 -6.64615e-5
-        2.98568e-1 -8.3193e-5
-        3.76665e-1 -8.3193e-5
-        4.72455e-1 -8.3193e-5
-        5.4933e-1 -8.27282e-5
-        5.99287e-1 -5.1589e-5
-        6.48694e-1 -4.60118e-5
-        6.99324e-1 -4.13641e-5
-        7.49958e-1 -3.85755e-5
-        7.99373e-1 -3.62517e-5
-        8.48853e-1 -6.18138e-5
-        8.98889e-1 -6.41376e-5
-        9.48941e-1 -7.29682e-5
-        9.62152e-1 -2.42143e-4
-        9.79765e-1 -4.67089e-4
-        9.84685e-1 -2.24482e-4
-        9.89111e-1 -3.11393e-5
-    ]
-
-    x2 = data2[:, 1]
-    y2 = data2[:, 2]
-
-    itp_dUdT = get_1d_interpolator(x2, y2, cap_endpoints = false)
-    dUdT = itp_dUdT(theta)
-    dUdT = 0.0
-
-    ocp = refOCP + (T - refT) * dUdT
-
-    return ocp
-
+    BattMo.StoichiometryTable(get_1d_interpolator(data[:, 1], data[:, 2], cap_endpoints = false))
 end
 
 
@@ -182,16 +86,8 @@ end
 function electrolyte_diffusivity_Xu_2015(c::Real, T::Real)
     """ Compute the diffusion coefficient as a function of concentration
     """
-    # Calculate diffusion coefficients constant for the diffusion coefficient calculation
-    cnst = [
-        -4.43  -54.0;
-        -0.22   0.0
-    ]
-
-    Tgi = [229 5.0]
-
     # Diffusion coefficient, [m^2 s^-1]
     #Removed 10⁻⁴ otherwise the same
-    D = 10^((cnst[1, 1] + cnst[1, 2] / (T - Tgi[1] - Tgi[2] * c * 1.0e-3) + cnst[2, 1] * c * 1.0e-3))
+    D = 10^((-4.43 + -54.0 / (T - 229.0 - 5.0 * c * 1.0e-3) + -0.22 * c * 1.0e-3))
     return D
 end

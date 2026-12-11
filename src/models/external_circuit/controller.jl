@@ -15,6 +15,8 @@ mutable struct ExternalCircuitController{R <: Real, I <: Int}
     cycle_count::I             # number of the current cycle, starting at zero
     time::R
     step_start_time::R         # time at which the current control step started
+    step_start_current::R      # current (in A) at which the current control step started, used for the ramp up
+    group_start_time::R        # time at which the current group of steps with a duration started, see ControlProtocol
     current::R
     voltage::R
     state_of_charge::R
@@ -36,6 +38,8 @@ function ExternalCircuitController(
         voltage::Real,
         state_of_charge::Real;
         step_start_time::Real = 0.0,
+        step_start_current::Real = 0.0,
+        group_start_time::Real = 0.0,
         target::Real = 0.0,
         target_is_voltage::Bool = false,
         target_is_c_rate::Bool = false,
@@ -43,8 +47,14 @@ function ExternalCircuitController(
         dIdt::Real = 0.0,
         T = Float64,
     )
-    T = promote_type(T, typeof(time), typeof(step_start_time), typeof(current), typeof(voltage), typeof(state_of_charge), typeof(target), typeof(dEdt), typeof(dIdt))
-    return ExternalCircuitController{T, typeof(step_index)}(protocol, step, step_count, step_index, cycle_count, time, step_start_time, current, voltage, state_of_charge, target, target_is_voltage, target_is_c_rate, dIdt, dEdt)
+    T = promote_type(
+        T, typeof(time), typeof(step_start_time), typeof(step_start_current), typeof(group_start_time), typeof(current),
+        typeof(voltage), typeof(state_of_charge), typeof(target), typeof(dEdt), typeof(dIdt)
+    )
+    return ExternalCircuitController{T, typeof(step_index)}(
+        protocol, step, step_count, step_index, cycle_count, time, step_start_time, step_start_current, group_start_time,
+        current, voltage, state_of_charge, target, target_is_voltage, target_is_c_rate, dIdt, dEdt
+    )
 end
 
 
@@ -75,6 +85,8 @@ function copy_controller!(cv_copy::ExternalCircuitController, cv::ExternalCircui
     cv_copy.cycle_count = cv.cycle_count
     cv_copy.time = cv.time
     cv_copy.step_start_time = cv.step_start_time
+    cv_copy.step_start_current = cv.step_start_current
+    cv_copy.group_start_time = cv.group_start_time
     cv_copy.current = cv.current
     cv_copy.voltage = cv.voltage
     cv_copy.state_of_charge = cv.state_of_charge
@@ -90,7 +102,8 @@ end
 function Base.copy(cv::ExternalCircuitController)
     return ExternalCircuitController(
         cv.protocol, cv.step, cv.step_count, cv.step_index, cv.cycle_count, cv.time, cv.current, cv.voltage, cv.state_of_charge;
-        step_start_time = cv.step_start_time, target = cv.target, target_is_voltage = cv.target_is_voltage, target_is_c_rate = cv.target_is_c_rate,
+        step_start_time = cv.step_start_time, step_start_current = cv.step_start_current, group_start_time = cv.group_start_time,
+        target = cv.target, target_is_voltage = cv.target_is_voltage, target_is_c_rate = cv.target_is_c_rate,
         dIdt = cv.dIdt, dEdt = cv.dEdt
     )
 end

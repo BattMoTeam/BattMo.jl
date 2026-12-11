@@ -1,3 +1,4 @@
+# Included in BattMo, and also into Main by a test: BattMo types are written with the module prefix.
 using DelimitedFiles: readdlm
 using Jutul: get_1d_interpolator
 
@@ -64,56 +65,29 @@ min_ne_charge = minimum(ne_transfered_charge)
 
 x_ne = (ne_transfered_charge .- min_ne_charge) ./ (max_ne_charge - min_ne_charge)
 
-function calc_ne_ocp(c, T, refT, cmax)
+# The parameter functions are tables, built once from the data above. The open-circuit potentials are
+# functions of the stoichiometry, the other parameters of the concentration.
 
-    ocp = get_1d_interpolator(x_ne, ne_ocp)
-    return ocp(c / cmax)
-end
+"""Open-circuit potential of the negative electrode (Chayambuka 2022), called as `(c, T, refT, cmax)`."""
+const calc_ne_ocp = BattMo.StoichiometryTable(get_1d_interpolator(x_ne, ne_ocp))
 
+"""Open-circuit potential of the positive electrode (Chayambuka 2022), called as `(c, T, refT, cmax)`."""
+const calc_pe_ocp = BattMo.StoichiometryTable(get_1d_interpolator(x_pe, pe_ocp))
 
-function calc_pe_ocp(c, T, refT, cmax)
+"""Electrolyte conductivity (Chayambuka 2022), called as `(c, T)`."""
+const calc_elyte_cond = BattMo.ConcentrationTable(get_1d_interpolator(c_elyte, cond_elyte))
 
-    ocp = get_1d_interpolator(x_pe, pe_ocp)
-    return ocp(c / cmax)
-end
+"""Electrolyte diffusion coefficient (Chayambuka 2022), called as `(c, T)`."""
+const calc_elyte_diff = BattMo.ConcentrationTable(get_1d_interpolator(c_elyte_diff, diff_elyte))
 
+"""Solid diffusion coefficient of the positive electrode (Chayambuka 2022), called as `(c, T, refT, cmax)`."""
+const calc_pe_D = BattMo.ConcentrationTable(get_1d_interpolator(c_pe_D, pe_D))
 
-function calc_elyte_cond(c, T)
+"""Solid diffusion coefficient of the negative electrode (Chayambuka 2022), called as `(c, T, refT, cmax)`."""
+const calc_ne_D = BattMo.ConcentrationTable(get_1d_interpolator(c_ne_D, ne_D))
 
-    cond = get_1d_interpolator(c_elyte, cond_elyte)
-    return cond(c)
-end
+"""Reaction rate constant of the negative electrode (Chayambuka 2022), called as `(c, T, refT, cmax)`."""
+const calc_ne_k = BattMo.ConcentrationTable(get_1d_interpolator(c_ne_k, ne_k))
 
-
-function calc_elyte_diff(c, T)
-
-    diff = get_1d_interpolator(c_elyte_diff, diff_elyte)
-    return diff(c)
-end
-
-
-function calc_pe_D(c, T, refT, cmax)
-
-    diff = get_1d_interpolator(c_pe_D, pe_D)
-    return diff(c)
-end
-
-function calc_ne_D(c, T, refT, cmax)
-
-    diff = get_1d_interpolator(c_ne_D, ne_D)
-    return diff(c)
-end
-
-
-function calc_ne_k(c, T, refT, cmax)
-
-    diff = get_1d_interpolator(c_ne_k, ne_k)
-    return diff(c)
-end
-
-
-function calc_pe_k(c, T, refT, cmax)
-
-    diff = get_1d_interpolator(c_pe_k, pe_k)
-    return diff(c)
-end
+"""Reaction rate constant of the positive electrode (Chayambuka 2022), called as `(c, T, refT, cmax)`."""
+const calc_pe_k = BattMo.ConcentrationTable(get_1d_interpolator(c_pe_k, pe_k))

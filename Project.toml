@@ -1,17 +1,19 @@
 name = "BattMo"
 uuid = "6f0c0536-3c2c-4762-a987-c605a8a6f898"
-version = "0.2.9"
+version = "0.2.10"
 authors = ["Olav Møyner <olav.moyner@gmail.com>"]
 
 [workspace]
 projects = ["docs", "test"]
 
 [deps]
+Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 DelimitedFiles = "8bb1440f-4735-579b-a4ab-409b98df4dab"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 JSONSchema = "7d188eb4-7ad8-530c-ae41-71a32a6d4692"
 Jutul = "2b460a1a-8a2b-45b2-b125-b5c536396eb9"
+KLU = "ef3ab10e-7fda-4108-b977-705223b18434"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 MAT = "23992714-dd62-5051-b70f-ba57cb901cac"
@@ -24,31 +26,40 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 
 [weakdeps]
+CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
 GLMakie = "e9467ef8-e4e7-5192-8a1a-b1aee30e663a"
 Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
 PythonCall = "6099a3de-0909-46bc-b1f4-468b9a2dfc0d"
 WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
 
 [extensions]
+BattMoCUDAExt = ["CUDA"]
 BattMoGLMakieExt = ["GLMakie"]
 BattMoMakieExt = ["Makie"]
 BattMoPythonCallExt = ["PythonCall"]
 BattMoWGLMakieExt = ["WGLMakie"]
 
 [compat]
-DelimitedFiles = "1"
+Adapt = "4"
+CUDA = "5.5, 6"
+DelimitedFiles = "<0.0.1, 1"
 ForwardDiff = "0.10.38, 1"
-GLMakie = "0.13"
+GLMakie = "0.13.17"
 JSON = "1"
 JSONSchema = "1.5"
-Jutul = "0.5.2"
-Logging = "1.11.0"
-MAT = "0.10.4"
-Makie = "0.24"
+Jutul = "0.5.10"
+KLU = "0.5, 0.6"
+LinearAlgebra = "<0.0.1, 1.9"
+Logging = "<0.0.1, 1.9, 1.11.0"
+MAT = "0.10.4, 0.13"
+Makie = "0.24.17"
+Markdown = "<0.0.1, 1.9"
 Polynomials = "3.2.11 - 4"
 PrecompileTools = "1.1.1"
 PythonCall = "0.9.27"
 RuntimeGeneratedFunctions = "0.5"
+SparseArrays = "<0.0.1, 1.9"
 StaticArrays = "1.5.17"
+Statistics = "<0.0.1, 1.9"
 WGLMakie = "0.13"
 julia = "1.9"

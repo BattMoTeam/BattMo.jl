@@ -88,6 +88,47 @@ end
     end
 end
 
+@testset "electrolyte Bruggeman coefficient given once or per region" begin
+    # The electrolyte Bruggeman coefficient is either one value, used in all three regions, or one value per
+    # region. In the "Electrolyte" section of a cell parameter JSON file, the per-region form reads
+    #
+    #     "BruggemanCoefficient": {
+    #         "NegativeElectrode": 1.5,
+    #         "Separator": 2.0,
+    #         "PositiveElectrode": 1.5
+    #     },
+    #
+    # and in Julia it is set by
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    cell_parameters["Electrolyte"]["BruggemanCoefficient"] = Dict("NegativeElectrode" => 1.5, "Separator" => 2.0, "PositiveElectrode" => 1.5)
+
+    cycling_protocol = load_cycling_protocol(; from_default_set = "cc_discharge")
+    model_setup = LithiumIonBattery()
+
+    # Coefficients the electrolyte model gets in the negative electrode, separator and positive electrode
+    function bruggeman_by_region(cell_parameters)
+        sim = Simulation(model_setup, cell_parameters, cycling_protocol)
+        coefficients = sim.parameters[:Electrolyte][:BruggemanCoefficient]
+        coupling = sim.couplings["Electrolyte"]
+        regions = ("NegativeElectrodeActiveMaterial", "Separator", "PositiveElectrodeActiveMaterial")
+        return [unique(coefficients[coupling[region]["cells"]]) for region in regions]
+    end
+
+    @test bruggeman_by_region(cell_parameters) == [[1.5], [2.0], [1.5]]
+
+    # Different values in the two electrodes show that each region gets its own value
+    cell_parameters["Electrolyte"]["BruggemanCoefficient"] = Dict("NegativeElectrode" => 1.2, "Separator" => 2.0, "PositiveElectrode" => 1.7)
+    @test bruggeman_by_region(cell_parameters) == [[1.2], [2.0], [1.7]]
+
+    # One value, as in the default parameter sets, is used in all three regions
+    cell_parameters["Electrolyte"]["BruggemanCoefficient"] = 1.5
+    @test bruggeman_by_region(cell_parameters) == [[1.5], [1.5], [1.5]]
+
+    # The per-region form must name all three regions
+    cell_parameters["Electrolyte"]["BruggemanCoefficient"] = Dict("NegativeElectrode" => 1.5, "Separator" => 2.0)
+    @test_throws ErrorException bruggeman_by_region(cell_parameters)
+end
+
 @testset "Chayambuka data tables" begin
     @test size(BattMo.data_pe_ocp, 1) == 27
     @test size(BattMo.data_ne_ocp, 1) == 54
@@ -99,58 +140,43 @@ end
     @test size(BattMo.data_elyte_diff, 1) == 136
 end
 
-@testset "binder and additive inference" begin
+@testset "effective density calculators" begin
     cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
-    target_parameters = deepcopy(cell_parameters)
-    initial_parameters = deepcopy(cell_parameters)
 
-    pe_vf = 0.65
-    ne_vf = 0.62
-    pe_am_vf = 0.55
-    ne_am_vf = 0.52
-    pe_remaining = pe_vf - pe_am_vf
-    ne_remaining = ne_vf - ne_am_vf
+    # Distinct values per electrode so that swapped electrode arguments are caught
+    pe = (solid = 0.72, active = 0.435, binder = 0.1, additive = 0.185)
+    ne = (solid = 0.7, active = 0.56, binder = 0.035, additive = 0.105)
 
     calculate_mass_fractions_and_effective_density_from_volume_fractions!(
-        target_parameters,
-        pe_vf,
-        ne_vf,
-        ne_am_vf,
-        pe_am_vf;
-        ne_b_vf = 0.25 * ne_remaining,
-        ne_add_vf = 0.75 * ne_remaining,
-        pe_b_vf = 0.75 * pe_remaining,
-        pe_add_vf = 0.25 * pe_remaining,
-    )
-    target_np_ratio = compute_np_ratio(target_parameters)
-
-    calculate_mass_fractions_and_effective_density_from_volume_fractions!(
-        initial_parameters,
-        pe_vf,
-        ne_vf,
-        ne_am_vf,
-        pe_am_vf;
-        ne_b_vf = 0.5 * ne_remaining,
-        ne_add_vf = 0.5 * ne_remaining,
-        pe_b_vf = 0.5 * pe_remaining,
-        pe_add_vf = 0.5 * pe_remaining,
-    )
-    initial_error = abs(compute_np_ratio(initial_parameters) - target_np_ratio)
-
-    inferred_parameters, result = infer_binder_additive_by_np_ratio!(
         cell_parameters,
-        pe_vf,
-        ne_vf,
-        pe_am_vf,
-        ne_am_vf;
-        target_np_ratio,
-        verbose = false,
+        pe.solid,
+        ne.solid,
+        ne.active,
+        pe.active;
+        ne_b_vf = ne.binder,
+        pe_b_vf = pe.binder,
+        ne_add_vf = ne.additive,
+        pe_add_vf = pe.additive,
     )
+    ne_effective_density, pe_effective_density = calculate_effective_density(cell_parameters, ne.solid, pe.solid)
 
-    final_error = abs(compute_np_ratio(inferred_parameters) - target_np_ratio)
-    @test final_error < initial_error
-    @test result["objective_value"] ≈ final_error^2 atol = 1.0e-12
-    @test all(0.0 .<= [result["x_ne"], result["x_pe"]] .<= 1.0)
-    @test result["ne_b_vf"] + result["ne_add_vf"] ≈ ne_remaining
-    @test result["pe_b_vf"] + result["pe_add_vf"] ≈ pe_remaining
+    for (electrode, fractions, effective_density) in [
+            ("PositiveElectrode", pe, pe_effective_density),
+            ("NegativeElectrode", ne, ne_effective_density),
+        ]
+        # The simulator must read back the volume fractions the calculator was given
+        solid_fraction, component_shares, stored_effective_density = BattMo.compute_volume_fraction(cell_parameters[electrode])
+        @test isapprox(solid_fraction, fractions.solid; atol = 1.0e-12)
+        @test isapprox(collect(solid_fraction .* component_shares), [fractions.active, fractions.binder, fractions.additive]; atol = 1.0e-12)
+        @test isapprox(effective_density, stored_effective_density; rtol = 1.0e-12)
+    end
+end
+
+@testset "write_to_json_file writes a plain Dict" begin
+    parameters = Dict(
+        "NegativeElectrode" => Dict("ActiveMaterial" => Dict("MaximumConcentration" => 30000.0)),
+    )
+    path = joinpath(mktempdir(), "cell_parameters.json")
+    write_to_json_file(path, parameters)
+    @test load_cell_parameters(; from_file_path = path).all == parameters
 end

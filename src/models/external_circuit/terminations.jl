@@ -216,7 +216,13 @@ function get_status_on_termination_region(T::VoltageTermination, state)
     return get_status_on_termination_region(E, T.end_voltage, T.comparison, T.tolerance)
 end
 
+# While the current of a step is being ramped (see ramped_current), the change rates reflect the ramp rather than the
+# response of the cell, so the change rate terminations are not considered reached.
+
 function get_status_on_termination_region(T::VoltageChangeTermination, state)
+    if ramp_is_active(state.Controller.step, state.Controller)
+        return get_status_on_termination_region(NoTermination(), state)
+    end
     dEdt = state.Controller.dEdt
     return get_status_on_termination_region(dEdt, T.end_voltage_change, T.comparison, T.tolerance)
 end
@@ -227,6 +233,9 @@ function get_status_on_termination_region(T::CurrentTermination, state)
 end
 
 function get_status_on_termination_region(T::CurrentChangeTermination, state)
+    if ramp_is_active(state.Controller.step, state.Controller)
+        return get_status_on_termination_region(NoTermination(), state)
+    end
     dIdt = state.Controller.dIdt
     return get_status_on_termination_region(dIdt, T.end_current_change, T.comparison, T.tolerance)
 end
@@ -270,6 +279,22 @@ get_constraint_status(T::TimeTermination, state) = get_status_on_termination_reg
 
 function get_constraint_status(T::AnyTermination, state)
     return combine_termination_statuses([get_constraint_status(condition, state) for condition in T.conditions])
+end
+
+
+"""
+Status used to anticipate a switch of control step, see expected_next_step in time_stepping.jl. The change rate
+terminations have a wide termination region in which the state can stay for many time steps, so they are not used to
+anticipate a switch.
+"""
+get_switch_prediction_status(T::AbstractTerminationCriterion, state) = get_status_on_termination_region(T, state)
+
+function get_switch_prediction_status(T::Union{VoltageChangeTermination, CurrentChangeTermination}, state)
+    return get_status_on_termination_region(NoTermination(), state)
+end
+
+function get_switch_prediction_status(T::AnyTermination, state)
+    return combine_termination_statuses([get_switch_prediction_status(condition, state) for condition in T.conditions])
 end
 
 

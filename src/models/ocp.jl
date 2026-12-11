@@ -1,35 +1,34 @@
 ## Defines OCP and entropy change (dUdT) for graphite using polynomials
 
+# Polynomial coefficients, lowest degree first, as tuples so that the functions also run inside GPU
+# kernels (evalpoly).
+
 con = Constants()
 const FARADAY_CONSTANT = con.F
 
-const coeff1_graphite = Polynomial(
-    [
-        +0.005269056,
-        +3.299265709,
-        -91.79325798,
-        +1004.911008,
-        -5812.278127,
-        +19329.7549,
-        -37147.8947,
-        +38379.18127,
-        -16515.05308,
-    ]
-);
+const coeff1_graphite = (
+    +0.005269056,
+    +3.299265709,
+    -91.79325798,
+    +1004.911008,
+    -5812.278127,
+    +19329.7549,
+    -37147.8947,
+    +38379.18127,
+    -16515.05308,
+)
 
-const coeff2_graphite = Polynomial(
-    [
-        1,
-        -48.09287227,
-        +1017.234804,
-        -10481.80419,
-        +59431.3,
-        -195881.6488,
-        +374577.3152,
-        -385821.1607,
-        +165705.8597,
-    ]
-);
+const coeff2_graphite = (
+    1.0,
+    -48.09287227,
+    +1017.234804,
+    -10481.80419,
+    +59431.3,
+    -195881.6488,
+    +374577.3152,
+    -385821.1607,
+    +165705.8597,
+)
 
 
 function computeOCP_Graphite_Torchio(c, T, refT, cmax)
@@ -51,7 +50,7 @@ end
 function computeEntropyChange_Graphite_Torchio(c, cmax)
     """Compute Entropy Change for GenericGraphite as function of temperature and concentration"""
     theta = c / cmax
-    return 1.0e-3 * coeff1_graphite(theta) / coeff2_graphite(theta)
+    return 1.0e-3 * evalpoly(theta, coeff1_graphite) / evalpoly(theta, coeff2_graphite)
 end
 
 function compute_reaction_rate_constant_graphite(c, T, refT, cmax)
@@ -59,7 +58,7 @@ function compute_reaction_rate_constant_graphite(c, T, refT, cmax)
     refT = 298.15
     k0 = 5.031e-11
     Eak = 5000
-    val = k0 .* exp(-Eak ./ FARADAY_CONSTANT .* (1.0 ./ T - 1 / refT))
+    val = k0 .* exp(-Eak ./ GAS_CONSTANT .* (1.0 ./ T - 1 / refT))
 
     return val
 
@@ -89,57 +88,49 @@ function computeOCP_NMC811_chen_2020(c, T, refT, cmax)
 end
 
 
-## Define OCP and entropy change (dUdT) for NMC111 using polynomials
+## Define OCP and entropy change (dUdT) for LCO using polynomials
 
-const coeff1_refOCP_lco = Polynomial(
-    [
-        -4.656,
-        0,
-        +88.669,
-        0,
-        -401.119,
-        0,
-        +342.909,
-        0,
-        -462.471,
-        0,
-        +433.434,
-    ]
-);
-
-const coeff2_refOCP_lco = Polynomial(
-    [
-        -1,
-        0,
-        +18.933,
-        0,
-        -79.532,
-        0,
-        +37.311,
-        0,
-        -73.083,
-        0,
-        +95.96,
-    ]
+const coeff1_refOCP_lco = (
+    -4.656,
+    0.0,
+    +88.669,
+    0.0,
+    -401.119,
+    0.0,
+    +342.909,
+    0.0,
+    -462.471,
+    0.0,
+    +433.434,
 )
 
-const coeff1_dUdT_nmc111 = Polynomial(
-    [
-        0.199521039,
-        -0.928373822,
-        +1.364550689000003,
-        -0.611544893999998,
-    ]
-);
+const coeff2_refOCP_lco = (
+    -1.0,
+    0.0,
+    +18.933,
+    0.0,
+    -79.532,
+    0.0,
+    +37.311,
+    0.0,
+    -73.083,
+    0.0,
+    +95.96,
+)
 
-const coeff2_dUdT_nmc111 = Polynomial(
-    [
-        1,
-        -5.661479886999997,
-        +11.47636191,
-        -9.82431213599998,
-        +3.048755063,
-    ]
+const coeff1_dUdT_lco = (
+    0.199521039,
+    -0.928373822,
+    +1.364550689000003,
+    -0.611544893999998,
+)
+
+const coeff2_dUdT_lco = (
+    1.0,
+    -5.661479886999997,
+    +11.47636191,
+    -9.82431213599998,
+    +3.048755063,
 )
 
 
@@ -154,24 +145,15 @@ function computeOCP_LCO(c, T, refT, cmax)
 
     # From Ramadass et al. 2004 (10.1149/1.1634273), same rational form as MATLAB BattMo.
     theta = c / cmax
-    return coeff1_refOCP_lco(theta) / coeff2_refOCP_lco(theta)
-
-end
-
-function computeOCP_NMC111(c, T, refT, cmax)
-
-    # From Ramadass et al. 2004 (10.1149/1.1634273), same rational form as MATLAB BattMo.
-    theta = c / cmax
-    return coeff1_refOCP_lco(theta) / coeff2_refOCP_lco(theta)
+    return evalpoly(theta, coeff1_refOCP_lco) / evalpoly(theta, coeff2_refOCP_lco)
 
 end
 
 
-function computeEntropyChange_NMC111(c, cmax)
+function computeEntropyChange_LCO_Torchio(c, cmax)
+    # From LIONSIMBA, Torchio et al. 2016 (10.1149/2.0291607jes).
     theta = c / cmax
-
-    """Compute Entropy Change for GenericNMC111 as function of temperature and concentration"""
-    return -1.0e-3 * coeff1_dUdT_nmc111(theta) / coeff2_dUdT_nmc111(theta)
+    return -1.0e-3 * evalpoly(theta, coeff1_dUdT_lco) / evalpoly(theta, coeff2_dUdT_lco)
 
 end
 

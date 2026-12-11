@@ -113,6 +113,44 @@ function setup_volume_fractions!(model_neam, model_peam, model_elyte, grids, cou
     return nothing
 end
 
+"""
+    electrolyte_bruggeman_coefficients(bruggeman)
+
+Electrolyte Bruggeman coefficients in the negative electrode, separator and positive electrode. The input is
+either one value, used in all three regions, or one value per region. The per-region dictionary of the cell
+parameters reaches this function as a `NamedTuple`, since the electrolyte parameters are stored as immutable
+storage.
+"""
+function electrolyte_bruggeman_coefficients(bruggeman::Real)
+    return (NegativeElectrode = bruggeman, Separator = bruggeman, PositiveElectrode = bruggeman)
+end
+
+function electrolyte_bruggeman_coefficients(bruggeman::NamedTuple)
+    return (
+        NegativeElectrode = bruggeman.NegativeElectrode,
+        Separator = bruggeman.Separator,
+        PositiveElectrode = bruggeman.PositiveElectrode,
+    )
+end
+
+"""
+    setup_electrolyte_bruggeman_coefficients!(model_elyte, grids, coupling)
+
+Store the Bruggeman coefficient of each electrolyte cell, taken from the region the cell lies in.
+"""
+function setup_electrolyte_bruggeman_coefficients!(model_elyte, grids, coupling)
+    coefficients = electrolyte_bruggeman_coefficients(model_elyte.system[:bruggeman])
+
+    bruggeman = zeros(promote_type(map(typeof, values(coefficients))...), number_of_cells(grids["Electrolyte"]))
+    bruggeman[coupling["NegativeElectrodeActiveMaterial"]["cells"]] .= coefficients.NegativeElectrode
+    bruggeman[coupling["Separator"]["cells"]] .= coefficients.Separator
+    bruggeman[coupling["PositiveElectrodeActiveMaterial"]["cells"]] .= coefficients.PositiveElectrode
+
+    model_elyte.domain.representation[:bruggemanCoefficient] = bruggeman
+
+    return nothing
+end
+
 function setup_effective_thermal_conductivities!(input, battery_models)
     cell_parameters = input.cell_parameters
 
@@ -123,9 +161,7 @@ function setup_effective_thermal_conductivities!(input, battery_models)
     end
 
     elytemodel = battery_models["Electrolyte"]
-    vf = elytemodel.domain.representation[:volumeFraction]
-    bg = cell_parameters["Separator"]["BruggemanCoefficient"]
-    elytemodel.domain.representation[:effective_thermal_conductivity] = (vf .^ bg) .* cell_parameters["Electrolyte"]["ThermalConductivity"]
+    elytemodel.domain.representation[:effective_thermal_conductivity] = effective_electrolyte_thermal_conductivity(elytemodel, cell_parameters["Electrolyte"])
 
     if haskey(battery_models, "NegativeElectrodeCurrentCollector") && !isnothing(battery_models["NegativeElectrodeCurrentCollector"])
         battery_models["NegativeElectrodeCurrentCollector"].domain.representation[:effective_thermal_conductivity] = cell_parameters["NegativeElectrode"]["CurrentCollector"]["ThermalConductivity"]
@@ -152,10 +188,14 @@ function setup_submodels(model::IntercalationBattery, input, grids, couplings; g
 
     model_neam = setup_active_material(model, :NegativeElectrodeActiveMaterial, input, grids, couplings)
     model_peam = setup_active_material(model, :PositiveElectrodeActiveMaterial, input, grids, couplings)
+    if get(model.settings, "OCPHysteresis", nothing) == "OneState" && !any(has_ocp_hysteresis, (model_neam, model_peam))
+        throw(ArgumentError("OCPHysteresis is \"OneState\", but neither ActiveMaterial gives $(OCP_HYSTERESIS_INPUT.ocp_lithiation) and $(OCP_HYSTERESIS_INPUT.ocp_delithiation)."))
+    end
 
     model_elyte = setup_electrolyte(model, input, grids)
     model_sep = setup_separator(model, input, grids)
     setup_volume_fractions!(model_neam, model_peam, model_elyte, grids, couplings["Electrolyte"])
+    setup_electrolyte_bruggeman_coefficients!(model_elyte, grids, couplings["Electrolyte"])
 
     battery_models = Dict(
         "NegativeElectrodeActiveMaterial" => model_neam,
@@ -245,32 +285,26 @@ function setup_electrolyte(model::IntercalationBattery, input, grids)
     params[:transference] = inputparams_elyte["TransferenceNumber"]
     params[:charge] = inputparams_elyte["ChargeNumber"]
     params[:separator_porosity] = cell_parameters["Separator"]["Porosity"]
-    params[:bruggeman] = cell_parameters["Separator"]["BruggemanCoefficient"]
+    params[:bruggeman] = cell_parameters["Electrolyte"]["BruggemanCoefficient"]
     params[:electrolyte_density] = inputparams_elyte["Density"]
     params[:separator_density] = cell_parameters["Separator"]["Density"]
 
     # setup diffusion coefficient function
     if haskey(inputparams_elyte, "DiffusionCoefficient")
 
-        func, func_type = setup_function(base_path, inputparams_elyte["DiffusionCoefficient"], "Electrolyte", "DiffusionCoefficient")
-
-        params[:diffusion_coefficient_func] = func
-        params[:diffusion_coefficient_func_type] = func_type
+        params[:diffusion_coefficient_func] = setup_function(base_path, inputparams_elyte["DiffusionCoefficient"], "Electrolyte", "DiffusionCoefficient")
 
     end
     # setup conductivity function
     if haskey(inputparams_elyte, "IonicConductivity")
 
-        func, func_type = setup_function(base_path, inputparams_elyte["IonicConductivity"], "Electrolyte", "IonicConductivity")
-
-        params[:ionic_conductivity_func] = func
-        params[:ionic_conductivity_func_type] = func_type
+        params[:ionic_conductivity_func] = setup_function(base_path, inputparams_elyte["IonicConductivity"], "Electrolyte", "IonicConductivity")
 
     end
 
     elyte = Electrolyte(params)
 
-    model_elyte = setup_component(grids["Electrolyte"], elyte, general_ad = true)
+    model_elyte = setup_component(grids["Electrolyte"], elyte, flow_discretization = input.model_settings["PotentialFlowDiscretization"])
 
     return model_elyte
 end
@@ -288,7 +322,7 @@ function setup_separator(model::IntercalationBattery, input, grids)
 
     separator = Separator(params)
 
-    model_separator = setup_component(grids["Separator"], separator, general_ad = true)
+    model_separator = setup_component(grids["Separator"], separator, flow_discretization = input.model_settings["PotentialFlowDiscretization"])
 
     return model_separator
 end
@@ -335,14 +369,14 @@ function compute_volume_fraction(codict)
     bd = "Binder"
     ad = "ConductiveAdditive"
 
-    compnames = [am, bd, ad]
+    compnames = (am, bd, ad)
 
     # Do it this way since values could be AD.
     get_specific_volume(compname) = codict[compname]["MassFraction"] / codict[compname]["Density"]
     specificVolumes = map(get_specific_volume, compnames)
 
     sumSpecificVolumes = sum(specificVolumes)
-    volumeFractions = [sv / sumSpecificVolumes for sv in specificVolumes]
+    volumeFractions = map(sv -> sv / sumSpecificVolumes, specificVolumes)
 
     effectiveDensity = codict["Coating"]["EffectiveDensity"]
     volumeFraction = sumSpecificVolumes * effectiveDensity
@@ -383,31 +417,31 @@ function setup_active_material(model::IntercalationBattery, name::Symbol, input,
     am_params[:theta0] = inputparams_active_material["StoichiometricCoefficientAtSOC0"]
     am_params[:theta100] = inputparams_active_material["StoichiometricCoefficientAtSOC100"]
 
-    am_params[:setting_temperature_dependence] = get(model.settings, "TemperatureDependence", nothing)
-    am_params[:setting_butler_volmer] = get(model.settings, "ButlerVolmer", nothing)
+    am_params[:setting_temperature_dependence] = temperature_dependence(get(model.settings, "TemperatureDependence", nothing))
+    am_params[:setting_butler_volmer] = butler_volmer_variant(get(model.settings, "ButlerVolmer", nothing))
 
     am_params[:reference_temperature] = get(cell_parameters["Cell"], "ReferenceTemperature", DEFAULT_REFERENCE_TEMPERATURE)
 
-    if am_params[:setting_temperature_dependence] == "Arrhenius"
+    if am_params[:setting_temperature_dependence] isa ArrheniusTemperatureDependence
         am_params[:activation_energy_of_diffusion] = inputparams_active_material["ActivationEnergyOfDiffusion"]
         am_params[:activation_energy_of_reaction] = inputparams_active_material["ActivationEnergyOfReaction"]
     end
 
     if haskey(inputparams_active_material, "ReactionRateConstant")
-        func, func_type = setup_function(base_path, inputparams_active_material["ReactionRateConstant"], "ActiveMaterial", "ReactionRateConstant")
-
-        am_params[:reaction_rate_constant_func] = func
-        am_params[:reaction_rate_constant_func_type] = func_type
+        am_params[:reaction_rate_constant_func] = setup_function(base_path, inputparams_active_material["ReactionRateConstant"], "ActiveMaterial", "ReactionRateConstant")
 
     end
 
     if haskey(inputparams_active_material, "OpenCircuitPotential")
 
-        func, func_type = setup_function(base_path, inputparams_active_material["OpenCircuitPotential"], "ActiveMaterial", "OpenCircuitPotential")
+        am_params[:ocp_func] = setup_function(base_path, inputparams_active_material["OpenCircuitPotential"], "ActiveMaterial", "OpenCircuitPotential")
 
-        am_params[:ocp_func] = func
-        am_params[:ocp_func_type] = func_type
+    end
 
+    hysteresis = get(model.settings, "OCPHysteresis", nothing) == "OneState" &&
+        setup_ocp_hysteresis_parameters!(am_params, inputparams_active_material, base_path, stringName)
+    if hysteresis && get(model.settings, "TransportInSolid", nothing) != "FullDiffusion"
+        throw(ArgumentError("OCP hysteresis of $stringName needs the full solid diffusion model (TransportInSolid = \"FullDiffusion\")."))
     end
 
     if haskey(model.settings, "ThermalModel") && model.settings["ThermalModel"] == "Sequential"
@@ -419,12 +453,7 @@ function setup_active_material(model::IntercalationBattery, name::Symbol, input,
         end
 
         if am_params[:include_entropy_change]
-
-            func, func_type = setup_function(base_path, inputparams_active_material["EntropyChange"], "ActiveMaterial", "EntropyChange")
-
-            am_params[:entropy_change_func] = func
-            am_params[:entropy_change_func_type] = func_type
-
+            am_params[:entropy_change_func] = setup_function(base_path, inputparams_active_material["EntropyChange"], "ActiveMaterial", "EntropyChange")
         end
 
     else
@@ -433,40 +462,20 @@ function setup_active_material(model::IntercalationBattery, name::Symbol, input,
 
     end
 
-    refT = am_params[:reference_temperature]
-    T = get(input.cycling_protocol, "InitialTemperature", refT)
-    SOC_init = input.cycling_protocol["InitialStateOfCharge"]
-
-    theta0 = inputparams_active_material["StoichiometricCoefficientAtSOC0"]
-    theta100 = inputparams_active_material["StoichiometricCoefficientAtSOC100"]
-    cmax = inputparams_active_material["MaximumConcentration"]
-
-
-    theta = SOC_init * (theta100 - theta0) + theta0
-    c = theta * cmax
+    # Without entropy change the function is not called, but a kernel needs it to exist.
+    if !am_params[:include_entropy_change]
+        am_params[:entropy_change_func] = ConstantFunction(0.0)
+    end
 
     if haskey(model.settings, "TransportInSolid") && model.settings["TransportInSolid"] == "FullDiffusion"
         rp = inputparams_active_material["ParticleRadius"]
         N = Int64(input.simulation_settings[stringName * "ParticleGridPoints"])
 
-        if haskey(inputparams_active_material, "DiffusionCoefficient")
+        # The solid diffusion coefficient is evaluated during the simulation, at the
+        # surface concentration and temperature of each cell (update_diffusion_coefficient!)
+        haskey(inputparams_active_material, "DiffusionCoefficient") || error("$stringName → ActiveMaterial → DiffusionCoefficient is required for the full solid diffusion model.")
 
-            func, func_type = setup_function(base_path, inputparams_active_material["DiffusionCoefficient"], "ActiveMaterial", "DiffusionCoefficient")
-
-            am_params[:diffusion_coefficient_func] = func
-            am_params[:diffusion_coefficient_func_type] = func_type
-
-            if func_type == :interpolator
-                D = am_params[:diffusion_coefficient_func](c / cmax)
-            elseif func_type == :expression || func_type == :function
-                D = am_params[:diffusion_coefficient_func](c, T, refT, cmax)
-            elseif func_type == :constant
-                D = am_params[:diffusion_coefficient_func]
-            else
-                error("Unrecognized function type for diffusion coefficient function: $func_type")
-            end
-
-        end
+        am_params[:diffusion_coefficient_func] = setup_function(base_path, inputparams_active_material["DiffusionCoefficient"], "ActiveMaterial", "DiffusionCoefficient")
 
         if haskey(model.settings, "SEIModel") && model.settings["SEIModel"] == "Bolay" && haskey(inputparams_electrode, "Interphase")
             label = :sei
@@ -480,14 +489,20 @@ function setup_active_material(model::IntercalationBattery, name::Symbol, input,
                 "IonicConductivity",
             ]
             for fd in fds
-                am_params[Symbol(fd)] = inputparams_electrode["Interphase"][fd]
-
+                value = inputparams_electrode["Interphase"][fd]
+                nonnegative = fd in ("ElectronicDiffusionCoefficient", "InterstitialConcentration")
+                valid = value isa Real && isfinite(value) && (nonnegative ? value >= 0 : value > 0)
+                if !valid
+                    bound = nonnegative ? "nonnegative" : "positive"
+                    throw(ArgumentError("$(stringName).Interphase.$fd must be finite and $bound."))
+                end
+                am_params[Symbol(fd)] = value
             end
         else
             label = nothing
         end
 
-        sys_am = ActiveMaterialP2D(am_params, rp, N, D; label = label)
+        sys_am = ActiveMaterialP2D(am_params, rp, N; label = label)
     else
         sys_am = ActiveMaterialNoParticleDiffusion(am_params)
     end
@@ -507,9 +522,12 @@ function setup_active_material(model::IntercalationBattery, name::Symbol, input,
     model_am = setup_component(
         grid,
         sys_am;
-        general_ad = true,
         dirichletBoundary = boundary,
+        flow_discretization = input.model_settings["PotentialFlowDiscretization"],
     )
+    if hysteresis
+        add_ocp_hysteresis!(model_am)
+    end
 
     return model_am
 
@@ -564,7 +582,7 @@ function compute_effective_heat_capacity(comodel, coinputparams)
         specific_heat_capacity += coinputparams[compname]["MassFraction"] * coinputparams[compname]["SpecificHeatCapacity"]
     end
 
-    effective_heat_capacity = comodel[:volume_fraction] * comodel[:effective_density] * specific_heat_capacity
+    effective_heat_capacity = comodel[:effective_density] * specific_heat_capacity
 
     return effective_heat_capacity
 
@@ -650,7 +668,7 @@ function set_parameters(
 
     prm_elyte = Dict{Symbol, Any}()
     prm_elyte[:Temperature] = T
-    prm_elyte[:BruggemanCoefficient] = cell_parameters["Separator"]["BruggemanCoefficient"]
+    prm_elyte[:BruggemanCoefficient] = multimodel[:Electrolyte].domain.representation[:bruggemanCoefficient]
 
 
     parameters[:Electrolyte] = setup_parameters(multimodel[:Electrolyte], prm_elyte)
@@ -703,9 +721,12 @@ function set_parameters(
     ###########
 
     # The capacity of the cell (in Ah) is a parameter of the control model, used for the control steps given as
-    # C-rates. It is computed from the model so that its dependency on the cell parameters is kept in the adjoints.
+    # C-rates. It is computed from the model so that its dependency on the cell parameters is kept in the adjoints. A
+    # given "Capacity" (or "RateCapacity" for the "Sequence" protocol) takes precedence, as in ControlProtocol.
     if haskey(cycling_protocol, "Capacity")
         capacity = cycling_protocol["Capacity"]
+    elseif haskey(cycling_protocol, "RateCapacity")
+        capacity = cycling_protocol["RateCapacity"]
     else
         capacity = computeCellCapacity(multimodel) / 3600
     end
@@ -940,18 +961,36 @@ end
 function setup_initial_state(input, model::IntercalationBattery)
 
     if hasproperty(input, :initial_state) && !isnothing(input.initial_state)
+        # Copy to keep the physical state
         state = deepcopy(input.initial_state)
+        # A report endpoint may contain earlier adaptive substeps. They belong to the
+        # previous run and must not precede the reset clock in the new initial state.
+        pop!(state, :substates, nothing)
 
-        # Reset controller to the start of the cycling protocol of this model
+        # Reset the controller to the start of the cycling protocol of this model. When an input current series
+        # continues a previous one, the voltage control at the voltage limits is kept, since its hysteresis depends on
+        # it (see update_control_target! for CurrentSeriesStep): only the protocol clock restarts.
         if haskey(state, :Control)
             ctrl = state[:Control]
+            protocol = model.multimodel[:Control].system.protocol
             if haskey(ctrl, :Controller)
-                ctrl[:Controller] = initial_controller(model.multimodel[:Control].system.protocol)
+                previous_controller = ctrl[:Controller]
+                controller = initial_controller(protocol)
+                if previous_controller isa ExternalCircuitController && previous_controller.step isa CurrentSeriesStep && controller.step isa CurrentSeriesStep
+                    controller.target_is_voltage = previous_controller.target_is_voltage
+                end
+                ctrl[:Controller] = controller
             end
             ctrl[:Current] = [initial_current(model.multimodel[:Control])]
         end
 
-        return state
+        # Ordinary output omits secondary fields needed by the simulator. Allocate
+        # them through the normal initializer, keeping the controller set above.
+        initialized_state = setup_state(model.multimodel, state)
+        if haskey(state, :Control) && haskey(state[:Control], :Controller)
+            initialized_state[:Control][:Controller] = state[:Control][:Controller]
+        end
+        return initialized_state
     end
 
     multimodel = model.multimodel
@@ -983,26 +1022,18 @@ function setup_initial_state(input, model::IntercalationBattery)
             init[:NormalizedSEIVoltageDrop] = zeros(nc)
         end
 
-        if multimodel[name].system.params[:ocp_func_type] == :interpolator
-            OCP = multimodel[name].system[:ocp_func](c / cmax)
-        elseif multimodel[name].system.params[:ocp_func_type] == :function || multimodel[name].system.params[:ocp_func_type] == :expression
-            OCP = multimodel[name].system[:ocp_func](c, T, refT, cmax)
-        elseif multimodel[name].system.params[:ocp_func_type] == :constant
-            OCP = multimodel[name].system[:ocp_func]
+        system = multimodel[name].system
+        if has_ocp_hysteresis(system)
+            # Defaults to 0, the mean of the two branches.
+            h0 = float(get(input.cycling_protocol, "InitialHysteresisState" * replace(string(name), "ActiveMaterial" => ""), 0.0))
+            init[:HysteresisState] = fill(h0, nc)
+            OCP = hysteretic_ocp(system.params, c, T, h0)
         else
-            error("not cover")
+            OCP = system[:ocp_func](c, T, refT, cmax)
         end
 
         if multimodel[name].system.params[:include_entropy_change]
-            if multimodel[name].system.params[:entropy_change_func_type] == :interpolator
-                entropyChange = multimodel[name].system[:entropy_change_func](c / cmax)
-            elseif multimodel[name].system.params[:entropy_change_func_type] == :function || multimodel[name].system.params[:entropy_change_func_type] == :expression
-                entropyChange = multimodel[name].system[:entropy_change_func](c, cmax)
-            elseif multimodel[name].system.params[:entropy_change_func_type] == :constant
-                entropyChange = multimodel[name].system[:entropy_change_func]
-            else
-                error("not cover")
-            end
+            entropyChange = multimodel[name].system[:entropy_change_func](c, cmax)
             OCP = OCP + entropyChange * (T - refT)
         end
 

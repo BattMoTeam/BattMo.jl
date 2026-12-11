@@ -51,12 +51,19 @@ function update_control_step!(state, state0, protocol::ControlProtocol, dt)
     controller.voltage = voltage
 
     switch = false
+    next_step_count = controller0.step_count + 1
 
     if !experiment_is_finished(protocol, controller0)
 
         termination = controller0.step.termination
 
-        if is_last_control_step(protocol, controller0)
+        if group_time_is_up(protocol, controller0)
+            # The duration of the group of the step ran out in the previous time step (the time stepping lands on its
+            # end, see time_stepping.jl). The control continues with the first step after the group.
+            switch = true
+            next_step_count = step_count_after_group(protocol, controller0)
+
+        elseif is_last_control_step(protocol, controller0)
             # Nothing follows the last control step, so there is no need to end it within its termination region. It
             # ends as soon as the state is past the termination region, and the simulation stops. Once ended within a
             # time step, it is not resumed.
@@ -76,7 +83,7 @@ function update_control_step!(state, state0, protocol::ControlProtocol, dt)
         end
     end
 
-    set_control_step!(controller, controller0, protocol, switch ? controller0.step_count + 1 : controller0.step_count)
+    set_control_step!(controller, controller0, protocol, switch ? next_step_count : controller0.step_count)
 
     return nothing
 end
@@ -92,14 +99,20 @@ function set_control_step!(controller, controller0, protocol::ControlProtocol, s
         controller.step_index = controller0.step_index
         controller.cycle_count = controller0.cycle_count
         controller.step_start_time = controller0.step_start_time
+        controller.step_start_current = controller0.step_start_current
+        controller.group_start_time = controller0.group_start_time
 
     elseif step_count < number_of_steps
-        # Switch to the next control step
+        # Switch to the next control step (or, when a group has run out of time, to the first step after the group).
+        # The current at the switch is the start of the ramp up of the new step, see ramped_current.
         index = step_count + 1
         controller.step = protocol.steps[index]
         controller.step_index = protocol.step_indices[index]
         controller.cycle_count = protocol.cycle_counts[index]
         controller.step_start_time = controller0.time
+        controller.step_start_current = controller0.current
+        # Entering a group by its first step starts the group time
+        controller.group_start_time = protocol.group_first[index] == index ? controller0.time : controller0.group_start_time
 
     else
         # The last control step has terminated. We keep its control for this time step and flag the end of the
@@ -109,6 +122,8 @@ function set_control_step!(controller, controller0, protocol::ControlProtocol, s
         controller.step_index = controller0.step_index
         controller.cycle_count = protocol.final_cycle_count
         controller.step_start_time = controller0.step_start_time
+        controller.step_start_current = controller0.step_start_current
+        controller.group_start_time = controller0.group_start_time
     end
 
     controller.step_count = step_count
@@ -151,9 +166,9 @@ function check_constraints(model, storage)
 
     protocol = model[:Control].system.protocol
 
-    state = storage.state[:Control]
+    state, state0 = control_states(storage, model)
     controller = state[:Controller]
-    controller0 = storage.state0[:Control][:Controller]
+    controller0 = state0[:Controller]
 
     if controller.step_count == controller0.step_count
         if is_last_control_step(protocol, controller)
