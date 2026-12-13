@@ -4,7 +4,7 @@
 export ParticleSchurSolver
 
 """
-    ParticleSchurSolver(; tolerance = 1.0e-4, max_iterations = 50, rebuild_iterations = 20, amg = (; method = :hmis, aggressive_levels = 1), eliminate_hysteresis = true)
+    ParticleSchurSolver(; tolerance = 1.0e-6, max_iterations = 50, rebuild_iterations = 20, amg = (; method = :hmis, aggressive_levels = 1), eliminate_hysteresis = true)
 
 Linear solver for P2D and P4D models, the default for P4D models with full particle diffusion (linear solver method
 "ParticleSchur"). It can also be given as `linear_solver` to `solve`.
@@ -25,8 +25,10 @@ times 1e-5, and 1e-3 for the control), so that `tolerance` applies alike to equa
 preconditioner, built on the unweighted reduced matrix, applies AMG (`amg`, options of `Jutul.AMGPreconditioner`) to the
 charge conservation of all potentials and then ILU(0) to the whole reduced system, as `BatteryGeneralPreconditioner`
 does in its block mode. The AMG hierarchy is built once and rebuilt only after a solve that took more than
-`rebuild_iterations` iterations; otherwise only its operators are updated. The defaults (tolerance 1e-4, rebuild after
-20 iterations) keep the Newton iterations of a direct solver on P4D pouch and jelly-roll cells, with and without SEI.
+`rebuild_iterations` iterations; otherwise only its operators are updated. A tolerance of 1e-4 with a rebuild after 20
+iterations kept the Newton iterations of a direct solver on P4D pouch and jelly-roll cells, with and without SEI. The
+default tolerance is 1e-6: on a P4D strip with SEI and a lithium loss that depends steeply on the surface
+stoichiometry, 1e-4 stopped where 1e-6 matched the direct solver (to 1e-7 mV in the median) and ran faster.
 The particle blocks and the products with the reduced matrix run in parallel on the Julia threads; the ILU(0) is serial.
 """
 mutable struct ParticleSchurSolver
@@ -38,7 +40,7 @@ mutable struct ParticleSchurSolver
     data::Any
 end
 
-function ParticleSchurSolver(; tolerance = 1.0e-4, max_iterations = 50, rebuild_iterations = 20, amg = (; method = :hmis, aggressive_levels = 1), eliminate_hysteresis = true)
+function ParticleSchurSolver(; tolerance = 1.0e-6, max_iterations = 50, rebuild_iterations = 20, amg = (; method = :hmis, aggressive_levels = 1), eliminate_hysteresis = true)
     return ParticleSchurSolver(tolerance, max_iterations, rebuild_iterations, amg, eliminate_hysteresis, nothing)
 end
 

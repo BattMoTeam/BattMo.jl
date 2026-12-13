@@ -300,7 +300,7 @@ function battery_linsolve(model, inputparams)
 
     elseif method == "ParticleSchur"
 
-        set_default_input_params!(inputparams, ["LinearTolerance"], 1.0e-4)
+        set_default_input_params!(inputparams, ["LinearTolerance"], 1.0e-6)
         set_default_input_params!(inputparams, ["MaxLinearIterations"], 50)
         return ParticleSchurSolver(; tolerance = inputparams["LinearTolerance"], max_iterations = inputparams["MaxLinearIterations"])
 
