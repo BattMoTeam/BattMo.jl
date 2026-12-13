@@ -1049,4 +1049,82 @@ function BattMo.plot_thermal_source_contributions_impl(
     return fig
 end
 
+function BattMo.plot_hessian_eigenvectors_impl(report; new_window = true, title = "Eigenvectors of the Hessian")
+    vectors = report.eigenvectors
+    n = length(report.names)
+    mode_labels = [
+        "$(m)\nλ = $(_sci_tick(report.eigenvalues[m]; digits = 2))\n± $(round(report.mode_halfwidth[m]; sigdigits = 2)) dec"
+            for m in 1:n
+    ]
+    fig = Figure(size = (260 + 110 * n, 200 + 60 * n))
+    ax = Axis(
+        fig[1, 1];
+        title,
+        xlabel = "Eigenvector, by ascending eigenvalue",
+        ylabel = "Parameter, log10",
+        xticks = (1:n, mode_labels),
+        yticks = (1:n, report.names),
+        yreversed = true,
+    )
+    # Columns of `vectors` are the eigenvectors: plot them as columns, parameters as rows.
+    heatmap = Makie.heatmap!(
+        ax, 1:n, 1:n, permutedims(vectors);
+        colormap = Makie.cgrad([:blue, :white, :red]),
+        colorrange = (-1, 1),
+    )
+    for m in 1:n, i in 1:n
+        value = vectors[i, m]
+        text_color = :black
+        if abs(value) > 0.55
+            text_color = :white
+        end
+        # Adding zero turns a rounded -0.0 into 0.0.
+        label = string(round(value; digits = 2) + 0.0)
+        Makie.text!(ax, m, i; text = label, align = (:center, :center), color = text_color)
+    end
+    Colorbar(fig[1, 2], heatmap; label = "Component")
+    if new_window
+        BattMo.independent_figure(fig)
+    end
+    return fig
+end
+
+function BattMo.plot_output_sensitivities_impl(sensitivities; new_window = true)
+    hour = si_unit("hour")
+    milli = si_unit("milli")
+    time = sensitivities.time ./ hour
+    names = sensitivities.names
+    n = length(names)
+    fig = Figure(size = (900, 300 + 170 * n))
+    ax_voltage = Axis(fig[1, 2]; ylabel = "Voltage / V")
+    lines!(ax_voltage, time, sensitivities.observed; color = :black, linestyle = :dash, label = "Experiment")
+    lines!(ax_voltage, time, sensitivities.voltage; label = "Simulation")
+    axislegend(ax_voltage; position = :lb)
+    Makie.hidexdecorations!(ax_voltage; grid = false)
+    # One panel per parameter, each with its own scale: the shape of a curve tells which data inform the parameter,
+    # and parameters with curves of the same shape are hard to tell apart.
+    axes = [ax_voltage]
+    for (j, name) in enumerate(names)
+        ax = Axis(fig[j + 1, 2]; ylabel = name)
+        lines!(ax, time, sensitivities.sensitivities[:, j] ./ milli)
+        if j < n
+            Makie.hidexdecorations!(ax; grid = false)
+        else
+            ax.xlabel = "Time / h"
+        end
+        push!(axes, ax)
+    end
+    Label(
+        fig[2:(n + 1), 1],
+        Makie.rich("dV/dlog10(p) / mV⋅decade", Makie.superscript("-1"));
+        rotation = pi / 2,
+        tellheight = false,
+    )
+    Makie.linkxaxes!(axes...)
+    if new_window
+        BattMo.independent_figure(fig)
+    end
+    return fig
+end
+
 end # module

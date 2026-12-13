@@ -265,6 +265,7 @@ include("plotting/component_colors.jl")
 include("plotting/makie_ext.jl")
 include("plotting/3d.jl")
 include("plotting/1d.jl")
+include("plotting/identifiability.jl")
 
 include("solver/linsolve.jl")
 include("solver/particle_schur.jl")
@@ -282,6 +283,7 @@ include("calibration/calibration.jl")
 include("calibration/calibration_utils.jl")
 include("calibration/equilibrium_calibration.jl")
 include("calibration/sequential_calibration.jl")
+include("calibration/identifiability.jl")
 
 include("tools/print_info.jl")
 

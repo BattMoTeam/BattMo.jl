@@ -279,8 +279,14 @@ supplied catalog at their current values. Returned vectors follow sorted catalog
 `gradient` is the derivative with respect to the optimization variables: `log10(p)`
 for log-scaled parameters and `p` for linear parameters. `normalized_gradient`
 multiplies each derivative by its optimization-bound width, giving the derivative
-with respect to coordinates normalized to the unit interval. The parameters and their
-bounds come from `catalog`, see `sequential_parameter_catalog`.
+with respect to coordinates normalized to the unit interval. `relative_gradient` is
+p dJ/dp, the derivative with respect to ln(p): a 1 % increase of a parameter changes
+the objective by about 0.01 times it, whatever its bounds and scaling. The parameters
+and their bounds come from `catalog`, see `sequential_parameter_catalog`.
+
+These are first derivatives at the current values, which vanish at any minimum. They
+show which parameters to optimize first, not how well the data determine them: for
+that, see `evaluate_calibration_hessian` and `identifiability_report`.
 """
 function evaluate_sequential_sensitivities(
         sim, t, voltage;
@@ -303,10 +309,20 @@ function evaluate_sequential_sensitivities(
         backend_arg,
     )
     normalized_gradient = gradient .* (problem.upper .- problem.lower)
+    relative_gradient = similar(gradient)
+    for (i, (parameter, x)) in enumerate(zip(problem.parameters, problem.x0))
+        if parameter.scaling == :log
+            # x = log10(p), so dJ/dln(p) = dJ/dx / ln(10)
+            relative_gradient[i] = gradient[i] / log(10.0)
+        else
+            relative_gradient[i] = gradient[i] * unscale_sequential_parameter(parameter, x)
+        end
+    end
     return (;
         objective_value,
         gradient,
         normalized_gradient,
+        relative_gradient,
         problem.x0,
         problem.lower,
         problem.upper,
@@ -319,6 +335,12 @@ end
 Optimize one sequential parameter group with Jutul's bounded BFGS solver. The parameters
 and their bounds come from the supplied group catalog, see `sequential_parameter_catalog`.
 Returned vectors follow sorted catalog keys.
+
+The optimizer keeps a limited-memory approximation of the Hessian. With `full_bfgs = true`
+it keeps the full matrix instead, and the result has the final approximation in log10
+coordinates as `bfgs_hessian`, see `bfgs_hessian`, otherwise `nothing`. Use it for the
+last group, to compare the approximation with `evaluate_calibration_hessian` at the
+calibrated values with `compare_hessians`.
 """
 function calibrate_sequential_group(
         sim, t, voltage;
@@ -328,6 +350,7 @@ function calibrate_sequential_group(
         obj_change_tol = 1.0e-10,
         maxit = 100,
         print = 1,
+        full_bfgs = false,
         backend_arg = (
             use_sparsity = false,
             di_sparse = true,
@@ -356,6 +379,8 @@ function calibrate_sequential_group(
         obj_change_tol,
         max_it = maxit,
         print,
+        limited_memory = !full_bfgs,
+        output_hessian = full_bfgs,
     )
 
     calibrated = deepcopy(sim.cell_parameters)
@@ -363,7 +388,11 @@ function calibrate_sequential_group(
         physical_value = unscale_sequential_parameter(parameter, parameter_value)
         set_sequential_parameter!(calibrated, parameter, physical_value)
     end
-    return (; value, x, history, cell_parameters = calibrated, initial = problem.x0)
+    approximation = nothing
+    if full_bfgs
+        approximation = bfgs_hessian(history, x, problem.lower, problem.upper, problem.parameters)
+    end
+    return (; value, x, history, cell_parameters = calibrated, initial = problem.x0, bfgs_hessian = approximation)
 end
 
 function sensitivity_groups(param_names, sensitivities, high_threshold, medium_threshold)
