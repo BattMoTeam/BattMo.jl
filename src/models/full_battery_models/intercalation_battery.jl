@@ -684,6 +684,37 @@ function setup_active_material(model::IntercalationBattery, name::Symbol, input,
                 end
                 am_params[Symbol(fd)] = value
             end
+            # The fraction of the lithium inserted into the particles that the interphase consumes besides its growth
+            # (`sei_consumption`); none without the key.
+            lithiation_loss = get(inputparams_electrode["Interphase"], "LithiationLossFraction", 0.0)
+            lithiation_loss isa Real && isfinite(lithiation_loss) && lithiation_loss >= 0 ||
+                throw(ArgumentError("$(stringName).Interphase.LithiationLossFraction must be finite and nonnegative."))
+            am_params[:LithiationLossFraction] = lithiation_loss
+            # A loss at a stage step of the particle surface (`sei_consumption`), with the keys StepLossCenter and
+            # StepLossWidth (surface stoichiometry; StepLossWidthAbove and StepLossWidthBelow replace it on either side
+            # of the centre), StepLossRate [mol/(m^2 s)], StepLossLithiationFraction, and StepLossReferenceRate
+            # [mol/(m^2 s)], the intercalation rate at which the loss has fallen to 1/e (none without the key).
+            interphase = inputparams_electrode["Interphase"]
+            if haskey(interphase, "StepLossRate") || haskey(interphase, "StepLossLithiationFraction")
+                center = interphase["StepLossCenter"]
+                width = get(interphase, "StepLossWidth", nothing)
+                width_above = get(interphase, "StepLossWidthAbove", width)
+                width_below = get(interphase, "StepLossWidthBelow", width)
+                rate = get(interphase, "StepLossRate", 0.0)
+                fraction = get(interphase, "StepLossLithiationFraction", 0.0)
+                reference_rate = get(interphase, "StepLossReferenceRate", Inf)
+                reference_rate isa Real && reference_rate > 0 ||
+                    throw(ArgumentError("$(stringName).Interphase.StepLossReferenceRate must be positive."))
+                0 < center < 1 || throw(ArgumentError("$(stringName).Interphase.StepLossCenter must lie in (0, 1)."))
+                all(w -> w isa Real && w > 0, (width_above, width_below)) ||
+                    throw(ArgumentError("$(stringName).Interphase.StepLossWidth (or StepLossWidthAbove and StepLossWidthBelow) must be positive."))
+                all(v -> v isa Real && isfinite(v) && v >= 0, (rate, fraction)) ||
+                    throw(ArgumentError("$(stringName).Interphase.StepLossRate and StepLossLithiationFraction must be finite and nonnegative."))
+                am_params[:StepLoss] = (;
+                    center = Float64(center), width_above = Float64(width_above), width_below = Float64(width_below),
+                    rate = Float64(rate), lithiation_fraction = Float64(fraction), reference_rate = Float64(reference_rate),
+                )
+            end
         else
             label = nothing
         end

@@ -211,6 +211,33 @@ function sei_molar_flux(
     return max(flux, zero(flux))
 end
 
+"""
+    sei_consumption(params, thickness, temperature, solid_potential, electrolyte_potential, voltage_drop, rate, stoichiometry)
+
+Lithium consumed by the interphase in mol/(m^2 s): the Bolay flux (`sei_molar_flux`) plus `LithiationLossFraction`
+times the lithiation rate, `max(-rate, 0)` for the intercalation rate `rate` (positive for delithiation). With
+`StepLoss`, also a loss at a stage step: the weight `exp(-((stoichiometry - center) / width)^2)` of the surface
+`stoichiometry`, with `width_above` above the centre and `width_below` below it, and `exp(-|rate| / reference_rate)`
+(1 without a reference rate), times `rate` (per time at the step) plus `lithiation_fraction` times the lithiation rate
+(per lithium inserted across it). Parameters without these keys give the Bolay flux alone.
+"""
+function sei_consumption(
+        params, thickness, temperature, solid_potential, electrolyte_potential, voltage_drop, rate, stoichiometry,
+    )
+    flux = sei_molar_flux(params, thickness, temperature, solid_potential, electrolyte_potential, voltage_drop)
+    lithiation = max(-rate, zero(rate))
+    if haskey(params, :LithiationLossFraction)
+        flux += params[:LithiationLossFraction] * lithiation
+    end
+    if haskey(params, :StepLoss)
+        step = params[:StepLoss]
+        width = stoichiometry >= step.center ? step.width_above : step.width_below
+        weight = exp(-((stoichiometry - step.center) / width)^2 - abs(rate) / step.reference_rate)
+        flux += weight * (step.rate + step.lithiation_fraction * lithiation)
+    end
+    return flux
+end
+
 """Evaluate intercalation with the SEI voltage drop, consistently for both coupling directions."""
 function sei_intercalation_rate(
         electrode_state, electrolyte_state, active_material, electrolyte,
@@ -250,10 +277,10 @@ function Jutul.update_cross_term_in_entity!(
     rate = sei_intercalation_rate(
         state_s, state_t, model_s.system, model_t.system, ind_s, ind_t,
     )
-    consumption = sei_molar_flux(
+    consumption = sei_consumption(
         params, state_s.SEIThickness[ind_s], state_s.Temperature[ind_s],
         state_s.ElectricPotential[ind_s], state_t.ElectricPotential[ind_t],
-        state_s.SEIVoltageDrop[ind_s],
+        state_s.SEIVoltageDrop[ind_s], rate, state_s.SurfaceConcentration[ind_s] / params[:maximum_concentration],
     )
     # Use the electrode interface area in both directions of the coupling.
     area = state_s.Volume[ind_s] * params[:volumetric_surface_area]
@@ -286,10 +313,10 @@ function Jutul.update_cross_term_in_entity!(
         return out[] = -params[:volumetric_surface_area] * rate * particle_volume / active_fraction
     else
         @assert conserved_symbol(eq) == :Charge
-        consumption = sei_molar_flux(
+        consumption = sei_consumption(
             params, state_t.SEIThickness[ind_t], state_t.Temperature[ind_t],
             state_t.ElectricPotential[ind_t], state_s.ElectricPotential[ind_s],
-            state_t.SEIVoltageDrop[ind_t],
+            state_t.SEIVoltageDrop[ind_t], rate, state_t.SurfaceConcentration[ind_t] / params[:maximum_concentration],
         )
         area = state_t.Volume[ind_t] * params[:volumetric_surface_area]
         return out[] = area * FARADAY_CONSTANT * (params[:n_charge_carriers] * rate - consumption)
@@ -306,10 +333,13 @@ function Jutul.update_cross_term_in_entity!(
     params = model_t.system.params
     thickness = state_t.SEIThickness[ind_t]
     previous_thickness = state0_t.SEIThickness[ind_t]
-    consumption = sei_molar_flux(
+    rate = sei_intercalation_rate(
+        state_t, state_s, model_t.system, model_s.system, ind_t, ind_s,
+    )
+    consumption = sei_consumption(
         params, thickness, state_t.Temperature[ind_t],
         state_t.ElectricPotential[ind_t], state_s.ElectricPotential[ind_s],
-        state_t.SEIVoltageDrop[ind_t],
+        state_t.SEIVoltageDrop[ind_t], rate, state_t.SurfaceConcentration[ind_t] / params[:maximum_concentration],
     )
     return out[] = params[:StoichiometricCoefficient] / params[:MolarVolume] *
         (thickness - previous_thickness) / dt - consumption

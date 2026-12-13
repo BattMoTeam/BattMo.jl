@@ -66,6 +66,12 @@ struct OpenCircuitPotential <: ScalarVariable end
 struct EntropyChange <: ScalarVariable end # entropy change
 struct DiffusionCoefficient <: ScalarVariable end
 struct ReactionRateConstant <: ScalarVariable end
+# Factors on the diffusion coefficient and the reaction rate constant of each cell, 1 unless set: they let parts of an
+# electrode have slower particles than the rest.
+struct DiffusionCoefficientFactor <: ScalarVariable end
+struct ReactionRateConstantFactor <: ScalarVariable end
+Jutul.default_parameter_values(d::DataDomain, model, ::DiffusionCoefficientFactor, symb) = ones(Jutul.number_of_cells(d))
+Jutul.default_parameter_values(d::DataDomain, model, ::ReactionRateConstantFactor, symb) = ones(Jutul.number_of_cells(d))
 struct ParticleConcentration <: VectorVariables end # particle concentrations in p2d model
 struct SurfaceConcentration <: ScalarVariable end # surface variable in p2d model
 struct SolidDiffFlux <: VectorVariables end # flux in P2D model
@@ -212,6 +218,8 @@ function Jutul.select_parameters!(
     S[:Temperature] = Temperature()
     S[:ElectronicConductivity] = ElectronicConductivity()
     S[:VolumeFraction] = VolumeFraction()
+    S[:DiffusionCoefficientFactor] = DiffusionCoefficientFactor()
+    S[:ReactionRateConstantFactor] = ReactionRateConstantFactor()
 
     return if Jutul.hasentity(model.data_domain, BoundaryDirichletFaces())
         S[:BoundaryVoltage] = BoundaryPotential(:ElectricPotential)
@@ -381,6 +389,7 @@ end
             model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T, Di}, <:Any, <:Any},
             Temperature,
             SurfaceConcentration,
+            DiffusionCoefficientFactor,
             ix,
         ) where {label, D, T, Di}
 
@@ -418,6 +427,7 @@ end
             else
                 error("Diffusion Coefficient function type not recognized")
             end
+            @inbounds DiffusionCoefficient[cell] *= DiffusionCoefficientFactor[cell]
         end
     end
 )
@@ -429,6 +439,7 @@ end
             model::SimulationModel{<:Any, ActiveMaterialP2D{label, D, T, Di}, <:Any, <:Any},
             SurfaceConcentration,
             Temperature,
+            ReactionRateConstantFactor,
             ix
         ) where {label, D, T, Di}
 
@@ -460,6 +471,7 @@ end
             else
                 error("Reaction Rate Constant function type not recognized")
             end
+            @inbounds ReactionRateConstant[cell] *= ReactionRateConstantFactor[cell]
         end
     end
 )
