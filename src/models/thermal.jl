@@ -399,6 +399,10 @@ function setup_thermal_post_ministep_hook(model, input, base_hook = missing; Tem
     thermal_cfg = simulator_config(thermal_sim; info_level = info_level, kwarg...)
 
     return function thermal_post_hook(done, report, sim, dt, forces, max_iter, cfg)
+        # The hook reads and writes the host storage of the battery simulator.
+        if get_simulator_model(sim).context isa Jutul.KernelAbstractionsContext
+            error("The \"Sequential\" thermal model is not supported for a simulation on a device backend.")
+        end
         if done
             state = sim.storage.state0
             src, stepsources = BattMo.get_energy_source_by_type!(thermal_model, s.model, state, maps)

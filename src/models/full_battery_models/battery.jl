@@ -94,6 +94,13 @@ function setup_component(
     domain[:halftransfaces, Faces()] = setup_half_trans_faces(domain)
     domain[:bcTrans, BoundaryFaces()] = T_b
 
+    if flow_discretization == "GeneralAD"
+        flow = PotentialFlow(grid)
+    else
+        flow = TwoPointPotentialFlowHardCoded(grid)
+    end
+    disc = (flow = flow,)
+
     if !isnothing(dirichletBoundary)
 
         bfaces = dirichletBoundary["boundaryfaces"]
@@ -108,20 +115,42 @@ function setup_component(
         domain[:bcDirCells, BoundaryDirichletFaces()] = bcDirCell
         domain[:bcDirInds, BoundaryDirichletFaces()] = bcDirInd
 
+        if nb > 0
+            disc = (flow = flow, dirichlet = dirichlet_boundary_data(domain[:bcDirHalfTrans], bcDirCell))
+        end
+
     end
 
-    if flow_discretization == "GeneralAD"
-        flow = PotentialFlow(grid)
-    else
-        flow = TwoPointPotentialFlowHardCoded(grid)
-    end
-    disc = (flow = flow,)
     domain = DiscretizedDomain(domain, disc)
 
     model = SimulationModel(domain, sys; kwargs...)
 
     return model
 
+end
+
+"""
+    dirichlet_boundary_data(half_transmissibilities, cells)
+
+Dirichlet boundary faces of a component, given by the half transmissibility and the cell of each face,
+grouped by cell: the faces of `cells[i]` are the entries `offsets[i]:(offsets[i + 1] - 1)` of
+`half_trans` and `faces` (the face numbers), in their original order. A parallel loop over the cells
+then writes each cell once. The data is stored in the discretization, which Jutul moves to a device
+backend with the model.
+"""
+function dirichlet_boundary_data(half_transmissibilities, cells)
+    # Stable: the faces of a cell keep their order, and so does the sum of their fluxes.
+    order = sortperm(cells)
+    sorted_cells = cells[order]
+    unique_cells = unique(sorted_cells)
+    offsets = [searchsortedfirst(sorted_cells, cell) for cell in unique_cells]
+    push!(offsets, length(sorted_cells) + 1)
+    return (
+        cells = Vector{Int}(unique_cells),
+        offsets = offsets,
+        half_trans = half_transmissibilities[order],
+        faces = order,
+    )
 end
 
 ######################

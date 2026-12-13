@@ -5,6 +5,7 @@ module BattMo
 # ─────────────────────────────────────────────────────────────────────────────
 using PrecompileTools                             # Precompilation optimizations
 using RuntimeGeneratedFunctions                   # Code generation
+using Adapt: Adapt                                # Device versions of BattMo objects
 using ForwardDiff: ForwardDiff
 
 
@@ -34,7 +35,6 @@ using Jutul: plot_multimodel_interactive
 # ─────────────────────────────────────────────────────────────────────────────
 using Jutul: solve_adjoint_sensitivities, optimization_config, setup_parameter_optimization
 using Jutul: devectorize_variables!
-using Jutul.LBFGS: unit_box_bfgs
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 🧮 Mathematical & Computational Tools
@@ -243,10 +243,12 @@ include("models/ocp_hysteresis.jl")
 include("models/current_and_voltage_boundary.jl")
 include("models/battery_cross_terms.jl") # Works now
 include("models/battery_utils.jl")
+include("models/device_adapt.jl")
 
 include("utils/assembly.jl")
 
 include("simulation/simulation.jl")
+include("simulation/execution_backend.jl")
 include("simulation/simulation_utils.jl")
 include("simulation/simulation_wrappers.jl")
 

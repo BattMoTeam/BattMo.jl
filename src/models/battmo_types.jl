@@ -183,11 +183,11 @@ end
 
 export AccumulatorInterfaceFluxCT
 struct AccumulatorInterfaceFluxCT{T, F} <: AdditiveCrossTerm
-    target_cell::Integer
+    target_cell::Int
     source_cells::T
     trans::F
     function AccumulatorInterfaceFluxCT(target::Integer, source::T, trans::F) where {T, F}
-        return new{T, F}(target, source, trans)
+        return new{T, F}(Int(target), source, trans)
     end
 end
 

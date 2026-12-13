@@ -66,9 +66,7 @@ function setup_ocp_hysteresis_parameters!(params, input, base_path, name)
     given == 2 || throw(ArgumentError("$name.ActiveMaterial needs both $(branches[1]) and $(branches[2]) for OCP hysteresis."))
     for (key, input_key) in pairs(OCP_HYSTERESIS_INPUT)
         haskey(input, input_key) || throw(ArgumentError("$name.ActiveMaterial.$input_key is required for OCP hysteresis."))
-        func, func_type = setup_function(base_path, input[input_key], "ActiveMaterial", "OpenCircuitPotential")
-        params[Symbol(key, :_func)] = func
-        params[Symbol(key, :_func_type)] = func_type
+        params[Symbol(key, :_func)] = setup_function(base_path, input[input_key], "ActiveMaterial", "OpenCircuitPotential")
     end
     return true
 end
@@ -91,8 +89,8 @@ end
 function ocp_branches(params, c, T)
     cmax = params[:maximum_concentration]
     refT = params[:reference_temperature]
-    u_lith = evaluate_ocp_function(params[:ocp_lithiation_func], params[:ocp_lithiation_func_type], c, T, refT, cmax)
-    u_delith = evaluate_ocp_function(params[:ocp_delithiation_func], params[:ocp_delithiation_func_type], c, T, refT, cmax)
+    u_lith = params[:ocp_lithiation_func](c, T, refT, cmax)
+    u_delith = params[:ocp_delithiation_func](c, T, refT, cmax)
     return u_lith, u_delith
 end
 
@@ -146,16 +144,10 @@ function Jutul.update_equation_in_entity!(
     h, h0 = state.HysteresisState[self_cell], state0.HysteresisState[self_cell]
     c_surface, T = state.SurfaceConcentration[self_cell], state.Temperature[self_cell]
     if dtheta < 0
-        gamma = evaluate_ocp_function(
-            params[:hysteresis_decay_delithiation_func], params[:hysteresis_decay_delithiation_func_type],
-            c_surface, T, refT, cmax,
-        )
+        gamma = params[:hysteresis_decay_delithiation_func](c_surface, T, refT, cmax)
         eq_buf[] = h - h0 + gamma * dtheta * (1 - h) / 2
     else
-        gamma = evaluate_ocp_function(
-            params[:hysteresis_decay_lithiation_func], params[:hysteresis_decay_lithiation_func_type],
-            c_surface, T, refT, cmax,
-        )
+        gamma = params[:hysteresis_decay_lithiation_func](c_surface, T, refT, cmax)
         eq_buf[] = h - h0 + gamma * dtheta * (1 + h) / 2
     end
     return eq_buf
