@@ -169,13 +169,16 @@ setup_termination(::Nothing, capacity) = NoTermination()
 
 """
 Default relative tolerance of a termination. The time tolerance is absolute, in seconds. The change rates are noisy,
-so a wide termination region is used for them.
+so a wide termination region is used for them. Voltage limits use the same tolerance as the CC and CCCV protocols
+(CC_VOLTAGE_TOLERANCE), so that experiment strings and json control steps stop as close to their limits.
 """
 function default_termination_tolerance(quantity)
     if quantity == "Time"
         return 1.0e-3
     elseif quantity in ["VoltageChange", "CurrentChange"]
         return 0.9
+    elseif quantity == "Voltage"
+        return CC_VOLTAGE_TOLERANCE
     elseif quantity in ["Current", "CRate"]
         return 1.0e-4
     else

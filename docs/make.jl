@@ -53,6 +53,7 @@ function build_battmo_docs(
         "SEI layer growth" => "example_sei",
         "DFN sodiun ion " => "example_chayambuka",
         "Headless UI " => "example_headless",
+        "Experiments" => "example_experiment",
     ]
 
     validations = [
