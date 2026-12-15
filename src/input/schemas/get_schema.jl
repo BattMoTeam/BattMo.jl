@@ -588,6 +588,8 @@ function get_control_steps_schema_definitions()
             Dict(
                 "if" => Dict("properties" => Dict("ControlType" => Dict("const" => "Cycle"))),
                 "then" => Dict("required" => ["NumberOfCycles", "ControlSteps"]),
+                # Only a cycle has a duration, the other steps end with a time termination
+                "else" => Dict("not" => Dict("required" => ["Duration"])),
             ),
         ],
     )

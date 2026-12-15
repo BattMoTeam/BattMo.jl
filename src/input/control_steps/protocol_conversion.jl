@@ -268,26 +268,35 @@ function sequence_to_control_steps(cycling_protocol)
     control_steps = Any[]
 
     for step in cycling_protocol["Steps"]
-
-        step_protocol = step["Protocol"]
-
-        if step_protocol == "Rest"
-            push!(control_steps, rest_step(step))
-            continue
-        elseif step_protocol == "CC"
-            steps = cc_to_control_steps(merge(Dict{String, Any}("TotalNumberOfCycles" => 0), step))
-        elseif step_protocol == "CCCV"
-            steps = cccv_to_control_steps(merge(Dict{String, Any}("TotalNumberOfCycles" => 1), step))
-        else
-            error("Sequence step protocol $step_protocol not recognized.")
-        end
-
-        if !isnothing(get(step, "Duration", nothing))
-            steps = add_duration(steps, positive_duration(step))
-        end
-
-        append!(control_steps, steps)
+        append!(control_steps, sequence_step_to_control_steps(step))
     end
 
     return control_steps
+end
+
+"""
+	sequence_step_to_control_steps(step)
+
+Control steps of one step of a "Sequence" protocol, see sequence_to_control_steps. The control steps of the sequence
+are those of its steps, one after the other.
+"""
+function sequence_step_to_control_steps(step)
+
+    step_protocol = step["Protocol"]
+
+    if step_protocol == "Rest"
+        return Any[rest_step(step)]
+    elseif step_protocol == "CC"
+        steps = cc_to_control_steps(merge(Dict{String, Any}("TotalNumberOfCycles" => 0), step))
+    elseif step_protocol == "CCCV"
+        steps = cccv_to_control_steps(merge(Dict{String, Any}("TotalNumberOfCycles" => 1), step))
+    else
+        error("Sequence step protocol $step_protocol not recognized.")
+    end
+
+    if !isnothing(get(step, "Duration", nothing))
+        steps = add_duration(steps, positive_duration(step))
+    end
+
+    return steps
 end

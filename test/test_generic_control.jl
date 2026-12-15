@@ -326,7 +326,7 @@ using Test
         simulation_settings = load_simulation_settings(; from_default_set = "p2d")
         simulation_settings["TimeStepDuration"] = 50
         solver_settings = load_solver_settings(; from_default_set = "direct")
-        solver_settings["Output"]["OutputSubstates"] = true
+        solver_settings["Output"]["ExpandSubstates"] = true
 
         series_times = collect(0.0:7.0:70.0)
         cycling_protocol = CyclingProtocol(

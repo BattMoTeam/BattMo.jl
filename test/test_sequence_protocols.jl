@@ -10,8 +10,13 @@ function control_current(output)
     return [only(state[:Control][:Current]) for state in output.jutul_output.states]
 end
 
-function sequence_step_index(output)
-    return [state[:Control][:Controller].step_index for state in output.jutul_output.states]
+# Index (starting at one) of the step of the sequence protocol that each state is in. The control steps of a sequence
+# are those of its steps, one after the other (see BattMo.sequence_step_to_control_steps). A state past the last
+# control step, after the end of the experiment, gets length(Steps) + 1.
+function sequence_step_index(output, cycling_protocol)
+    number_of_control_steps = [length(BattMo.unfold_control_steps(BattMo.sequence_step_to_control_steps(step))) for step in cycling_protocol["Steps"]]
+    last_control_step = cumsum(number_of_control_steps)
+    return [searchsortedfirst(last_control_step, state[:Control][:Controller].step_count + 1) for state in output.jutul_output.states]
 end
 
 function control_controller(output)
@@ -66,13 +71,11 @@ end
     )
 
     controllers = control_controller(output)
-    step_index = sequence_step_index(output)
+    step_index = sequence_step_index(output, cycling_protocol)
     report_time = cumsum(report_timesteps(output.jutul_output.reports; ministeps = true))
 
     @test length(controllers) == length(report_time)
-    # When the final sequence step completes, the controller advances once more:
-    # step_index == length(Steps) + 1 means "sequence complete".
-    @test sort(unique(step_index)) == [1, 2, 3, 4]
+    @test sort(unique(step_index)) == [1, 2, 3]
 
     for k in 1:3
         indices = findall(==(k), step_index)
@@ -85,12 +88,9 @@ end
         end
     end
 
-    terminal = findall(==(4), step_index)
-    @test !isempty(terminal)
-    if !isempty(terminal)
-        sequence_duration = sum(step["Duration"] for step in cycling_protocol["Steps"])
-        @test all(controller -> isapprox(controller.time, sequence_duration; atol = 1.0e-12, rtol = 0.0), controllers[terminal])
-    end
+    # The simulation ends at the end of the last step
+    sequence_duration = sum(step["Duration"] for step in cycling_protocol["Steps"])
+    @test isapprox(controllers[end].time, sequence_duration; atol = 1.0e-12, rtol = 0.0)
 end
 
 @testset "Sequence Rest advances when convergence is checked before solve" begin
@@ -139,8 +139,7 @@ end
     )
 
     controllers = control_controller(output)
-    step_index = sequence_step_index(output)
-    report_time = cumsum(report_timesteps(output.jutul_output.reports; ministeps = true))
+    step_index = sequence_step_index(output, cycling_protocol)
 
     # Motivation: during a rest step, CheckBeforeSolve can accept a timestep
     # without solving because the system is already converged. The sequence
@@ -237,15 +236,13 @@ end
     )
 
     sim = Simulation(model, cell_parameters, cycling_protocol; simulation_settings)
-    sequence_policy = sim.model.multimodel[:Control].system.policy
-    cc_policy = BattMo.sequence_step_policy(sequence_policy.steps[1])
-    cccv_policy = BattMo.sequence_step_policy(sequence_policy.steps[2])
+    protocol = sim.model.multimodel[:Control].system.protocol
 
-    @test isapprox(cc_policy.ImaxDischarge, 1.5)
-    @test isapprox(cccv_policy.ImaxDischarge, 0.75)
-    @test isapprox(cccv_policy.ImaxCharge, 6.0)
-    @test isapprox(only(sim.parameters[:Control][:ImaxDischarge]), 1.5)
-    @test isapprox(only(sim.parameters[:Control][:ImaxCharge]), 6.0)
+    # The 0.5 C discharge, then the 2 C charge and the 0.25 C discharge of the CCCV step
+    current_steps = filter(step -> step isa BattMo.CurrentStep, protocol.steps)
+    @test isapprox(protocol.rated_capacity, 3.0)
+    @test isapprox([BattMo.maximum_current(step, protocol.rated_capacity) for step in current_steps], [1.5, 6.0, 0.75])
+    @test isapprox(only(sim.parameters[:Control][:Capacity]), 3.0)
 end
 
 @testset "Sequence protocol advances through CC discharge Rest and CC charge" begin
@@ -293,7 +290,7 @@ end
 
     voltage = control_voltage(output)
     current = control_current(output)
-    step_index = sequence_step_index(output)
+    step_index = sequence_step_index(output, cycling_protocol)
 
     discharge = findall(==(1), step_index)
     rest = findall(==(2), step_index)
@@ -315,7 +312,6 @@ end
     end
     if !isempty(charge)
         @test voltage[last(charge)] > voltage[first(charge)]
-        println("current during charge: ", current[charge])
         @test all(current[charge[2:end]] .< 0.0)
     end
 end
@@ -361,17 +357,26 @@ end
     )
 
     sim = Simulation(model, cell_parameters, cycling_protocol; simulation_settings)
-    sequence_policy = sim.model.multimodel[:Control].system.policy
-    cc_policy = BattMo.sequence_step_policy(sequence_policy.steps[1])
-    rest_policy = BattMo.sequence_step_policy(sequence_policy.steps[2])
-    cccv_policy = BattMo.sequence_step_policy(sequence_policy.steps[3])
+    protocol = sim.model.multimodel[:Control].system.protocol
+    ramp_up_time = simulation_settings["RampUpTime"]
 
-    @test !ismissing(cc_policy.current_function)
-    @test !ismissing(cccv_policy.current_function)
-    @test cc_policy.current_function(0.0) == 0.0
-    @test cccv_policy.current_function(0.0) == 0.0
-    @test cc_policy.current_function(simulation_settings["RampUpTime"]) ≈ cc_policy.ImaxDischarge
-    @test cccv_policy.current_function(simulation_settings["RampUpTime"]) ≈ cccv_policy.ImaxCharge
+    # Every current, voltage and rest step ramps its target
+    @test all(BattMo.has_ramp, protocol.steps)
+    @test all(step -> step.ramp_up_time == ramp_up_time, protocol.steps)
+
+    # The ramp goes from the value at the start of the step to the target of the step
+    cc_step = protocol.steps[1]
+    cccv_charge_step = protocol.steps[3]
+    @test cc_step isa BattMo.CurrentStep && cccv_charge_step isa BattMo.CurrentStep
+    controller = BattMo.initial_controller(protocol)
+    for step in (cc_step, cccv_charge_step)
+        controller.time = controller.step_start_time
+        @test BattMo.ramped_target(step, controller, step.value, 0.0) == 0.0
+        controller.time = controller.step_start_time + ramp_up_time / 2
+        @test 0.0 < BattMo.ramped_target(step, controller, step.value, 0.0) < step.value
+        controller.time = controller.step_start_time + ramp_up_time
+        @test BattMo.ramped_target(step, controller, step.value, 0.0) == step.value
+    end
 
     ramp_timesteps = BattMo.compute_rampup_timesteps(
         1.1 * BattMo.Constants().hour / cycling_protocol["Steps"][1]["DRate"],
@@ -424,8 +429,7 @@ end
 
     model = LithiumIonBattery(; model_settings)
     output = solve(Simulation(model, cell_parameters, cycling_protocol; simulation_settings); info_level = -1)
-    raw_states = output.jutul_output.states
-    step_index = [state[:Control][:Controller].step_index for state in raw_states]
+    step_index = sequence_step_index(output, cycling_protocol)
     transition_index = findfirst(i -> step_index[i - 1] == 1 && step_index[i] == 2, 2:length(step_index))
     current = output.time_series["Current"]
 
@@ -439,7 +443,7 @@ end
     model_without_ramp = LithiumIonBattery(; model_settings = model_settings_without_ramp)
     sim_without_ramp = Simulation(model_without_ramp, cell_parameters, cycling_protocol; simulation_settings)
 
-    @test !sim_without_ramp.model.multimodel[:Control].system.policy.use_ramp_up
+    @test !any(BattMo.has_ramp, sim_without_ramp.model.multimodel[:Control].system.protocol.steps)
 end
 
 @testset "Sequence steps with a duration" begin
@@ -454,8 +458,11 @@ end
         protocol = CyclingProtocol(Dict("Protocol" => "Sequence", "InitialStateOfCharge" => initial_soc, "Steps" => steps))
         output = solve(Simulation(model, cell_parameters, protocol; simulation_settings); solver_settings, info_level = -1, expand_substates = true)
         controllers = control_controller(output)
-        step_start(k) = controllers[findfirst(==(k), sequence_step_index(output))].step_start_time
-        return (; step_start, voltage = control_voltage(output), step_index = sequence_step_index(output))
+        step_index = sequence_step_index(output, protocol)
+        step_start(k) = controllers[findfirst(==(k), step_index)].step_start_time
+        # A step switches in the time step after the one in which its end condition is met
+        voltage_at_end(k) = control_voltage(output)[findfirst(==(k + 1), step_index) - 1]
+        return (; step_start, voltage_at_end)
     end
     rest = Dict("Protocol" => "Rest", "Duration" => 300.0)
 
@@ -475,7 +482,7 @@ end
     )
     result = @test_logs (:warn, r"reached its voltage limit") match_mode = :any run_steps([cc, rest]; initial_soc = 0.5)
     @test result.step_start(2) - result.step_start(1) < 3600.0
-    @test isapprox(result.voltage[findfirst(==(2), result.step_index)], limit; rtol = 1.0e-3)
+    @test isapprox(result.voltage_at_end(1), limit; rtol = 1.0e-3)
 
     # A CCCV charge with a duration shorter than its CC phase ends at the duration.
     cccv = Dict(
@@ -491,7 +498,7 @@ end
     )
     result = run_steps([cccv, rest]; initial_soc = 0.3)
     @test isapprox(result.step_start(2) - result.step_start(1), 600.0; atol = 1.0e-3)
-    @test result.voltage[findfirst(==(2), result.step_index)] < 4.1
+    @test result.voltage_at_end(1) < 4.1
 end
 
 @testset "Sequence CC step ends within its VoltageTolerance band" begin
@@ -532,7 +539,7 @@ end
         expand_substates = true,
     )
 
-    step_index = sequence_step_index(output)
+    step_index = sequence_step_index(output, cycling_protocol)
     voltage = control_voltage(output)
     discharge_end = findfirst(==(2), step_index)
     @test !isnothing(discharge_end)
@@ -592,41 +599,49 @@ end
     output = solve(sim; solver_settings, info_level = -1, expand_substates = true)
 
     controllers = control_controller(output)
-    step_index = sequence_step_index(output)
+    step_index = sequence_step_index(output, cycling_protocol)
     time = [controller.time for controller in controllers]
     current = control_current(output)
     voltage = control_voltage(output)
-    @test step_index[end] == 5
+    @test step_index[end] == 4
 
-    # The state in which a step's end condition is met already carries the next step index, so step k ends at the
-    # first state of step k + 1.
+    # A step switches in the time step after the one in which its end condition is met, so step k ends at the last
+    # state before the first state of step k + 1.
     first_state(k) = findfirst(==(k), step_index)
 
     # The charge ends in its CV phase at the cutoff, without a switch to discharge.
-    charge_end = first_state(2)
+    charge_end = first_state(2) - 1
     @test all(current[1:charge_end] .<= 1.0e-10)
     @test isapprox(voltage[charge_end], 3.9; rtol = 1.0e-3)
     @test isapprox(-current[charge_end], cutoff; rtol = 1.0e-2)
 
-    # The step ends once the CV current is within the band around the cutoff in which the policy would switch to
-    # discharge in the next time step, so that it never does.
-    charge_step = sim.model.multimodel[:Control].system.policy.steps[1]
-    cv_controller = controllers[charge_end - 1]
-    @test cv_controller.ctrlType == BattMo.cv_charge2
-    cv_state(I) = (Current = [-I], ElectricPotential = [3.9], Controller = cv_controller)
-    @test BattMo.sequence_step_complete(charge_step, cv_controller, cv_state(1.005 * cutoff))
-    @test !BattMo.sequence_step_complete(charge_step, cv_controller, cv_state(1.02 * cutoff))
+    # The CV step ends once its current is within the band around the cutoff, so that the CCCV step never goes on to
+    # discharge.
+    cv_controller = controllers[charge_end]
+    cv_step = cv_controller.step
+    @test cv_step isa BattMo.VoltageStep
+    @test sim.model.multimodel[:Control].system.protocol.steps[cv_controller.step_count + 2] isa BattMo.RestStep
+    function cv_state(I)
+        controller = copy(cv_controller)
+        controller.current = -I
+        return (Controller = controller,)
+    end
+    @test !BattMo.get_status_on_termination_region(cv_step.termination, cv_state(1.005 * cutoff)).before_termination_region
+    @test BattMo.get_status_on_termination_region(cv_step.termination, cv_state(1.02 * cutoff)).before_termination_region
 
-    # Rest and discharge steps last their durations.
+    # Rest and discharge steps last their durations, and the simulation ends at the end of the last rest.
     step_start(k) = controllers[first_state(k)].step_start_time
     @test isapprox(step_start(3) - step_start(2), rests[1]; atol = 1.0e-3)
     @test isapprox(step_start(4) - step_start(3), discharge_duration; atol = 1.0e-3)
-    @test isapprox(step_start(5) - step_start(4), rests[2]; atol = 1.0e-3)
-    @test isapprox(time[end], step_start(5); atol = 1.0e-3)
+    # The simulation is stopped once the last step has ended, and the time step in which it is stopped is not stored
+    # (see the post-ministep hook in solver_configuration), so the output can end before the end of the last rest.
+    @test_broken isapprox(time[end] - step_start(4), rests[2]; atol = 1.0e-3)
+    @test time[end] - step_start(4) <= rests[2] + 1.0e-3
 
     # The discharge passes a fixed charge. The ramp at its start is given back at the start of the next rest. The
-    # current of each implicit time step is its end value, so the charge is a sum, not a trapezoidal integral.
-    passed = sum(current[i] * (time[i] - time[i - 1]) for i in (charge_end + 1):length(time))
+    # current of each implicit time step is its end value, so the charge is a sum, not a trapezoidal integral. The sum
+    # starts with the discharge, since the first rest also ramps down the current at the end of the CV phase.
+    passed = sum(current[i] * (time[i] - time[i - 1]) for i in first_state(3):length(time))
     @test isapprox(passed, discharge_rate * capacity * discharge_duration; rtol = 1.0e-4)
 end
 

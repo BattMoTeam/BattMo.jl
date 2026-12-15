@@ -216,7 +216,7 @@ function get_status_on_termination_region(T::VoltageTermination, state)
     return get_status_on_termination_region(E, T.end_voltage, T.comparison, T.tolerance)
 end
 
-# While the current of a step is being ramped (see ramped_current), the change rates reflect the ramp rather than the
+# While the target of a step is being ramped (see ramped_target), the change rates reflect the ramp rather than the
 # response of the cell, so the change rate terminations are not considered reached.
 
 function get_status_on_termination_region(T::VoltageChangeTermination, state)

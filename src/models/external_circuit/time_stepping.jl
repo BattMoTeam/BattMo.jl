@@ -5,7 +5,7 @@
 #	- ControlStepTimestepSelector makes the time stepping land exactly on the breakpoints of the control steps (see
 #	  next_breakpoint in control_steps.jl): the end of a step with a time termination, the end of a group of steps with
 #	  a duration and the time points of a current series.
-#	- ControlRampTimestepSelector resolves the current ramp at the start of a control step (see ramped_current) with
+#	- ControlRampTimestepSelector resolves the ramp at the start of a control step (see ramped_target) with
 #	  small time steps.
 #
 # Jutul takes the minimum of the time steps proposed by the selectors and then clamps it to the allowed increase and
@@ -62,7 +62,7 @@ end
 """
 	ControlRampTimestepSelector(ramp_steps)
 
-Time step selector that resolves the current ramp at the start of a control step (see ramped_current) with time steps
+Time step selector that resolves the ramp at the start of a control step (see ramped_target) with time steps
 of `ramp_up_time / ramp_steps`. It limits the time step while the ramp is active, and also when the control is expected
 to switch to a step with a ramp in the next time step, since the ramp starts at the beginning of the time step in which
 the control switches.
@@ -97,10 +97,10 @@ Jutul.valid_timestep(sel::ControlRampTimestepSelector, dt) = min(dt, sel.maximum
 
 
 """
-Whether a control step ramps its current at its start, see ramped_current.
+Whether a control step ramps its target at its start, see ramped_target.
 """
 has_ramp(step::AbstractControlStep) = false
-has_ramp(step::Union{CurrentStep, RestStep}) = step.use_ramp_up && step.ramp_up_time > 0
+has_ramp(step::Union{CurrentStep, VoltageStep, RestStep}) = step.use_ramp_up && step.ramp_up_time > 0
 
 """
 Longest ramp time of the control steps of the protocol, zero if no step has a ramp.

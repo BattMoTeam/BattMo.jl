@@ -27,7 +27,7 @@ abstract type AbstractControlStep end
 Constant current, given in A or, if `is_c_rate` is true, as a C-rate. A C-rate is converted to a current with the
 capacity parameter of the external circuit model, see the control equation. If `use_ramp_up` is true, the current is
 ramped at the beginning of the step, from the current at the end of the previous step (zero at the start of the
-simulation) to the value of the step, see `ramped_current`.
+simulation) to the value of the step, see `ramped_target`.
 """
 struct CurrentStep{R} <: AbstractControlStep
     value::R
@@ -43,16 +43,24 @@ function CurrentStep(value, direction, termination; is_c_rate = false, use_ramp_
 end
 
 """
-Constant voltage, given in V.
+Constant voltage, given in V. If `use_ramp_up` is true, the voltage is ramped at the beginning of the step, from the
+voltage at the end of the previous step to the value of the step, see `ramped_target`. A voltage step that starts the
+simulation is not ramped.
 """
 struct VoltageStep{R} <: AbstractControlStep
     value::R
     termination::AbstractTerminationCriterion
+    use_ramp_up::Bool
+    ramp_up_time::Float64
+end
+
+function VoltageStep(value, termination; use_ramp_up = false, ramp_up_time = 0.0)
+    return VoltageStep(value, termination, use_ramp_up, Float64(ramp_up_time))
 end
 
 """
 Zero current. If `use_ramp_up` is true, the current is ramped down to zero at the beginning of the step, see
-`ramped_current`.
+`ramped_target`.
 """
 struct RestStep <: AbstractControlStep
     termination::AbstractTerminationCriterion
@@ -176,7 +184,7 @@ end
 """
 	ramp_is_active(step, controller)
 
-Whether the current of the step is being ramped, see `ramped_current`.
+Whether the target of the step is being ramped, see `ramped_target`.
 """
 ramp_is_active(step::AbstractControlStep, controller) = false
 
@@ -184,14 +192,19 @@ function ramp_is_active(step::Union{CurrentStep, RestStep}, controller)
     return step.use_ramp_up && controller.time - controller.step_start_time < step.ramp_up_time
 end
 
-"""
-	ramped_current(step, controller, target, start_value)
+# There is no voltage to ramp from at the start of the simulation
+function ramp_is_active(step::VoltageStep, controller)
+    return step.use_ramp_up && controller.step_count > 0 && controller.time - controller.step_start_time < step.ramp_up_time
+end
 
-Ramp at the beginning of a control step: with a sine ramp, the current goes from `start_value` (the current at the end
-of the previous step, zero at the start of the simulation) to `target` within `step.ramp_up_time` after the start of
-the step. Both values are in the units of the target (A or C-rate).
 """
-function ramped_current(step::Union{CurrentStep, RestStep}, controller, target, start_value)
+	ramped_target(step, controller, target, start_value)
+
+Ramp at the beginning of a control step: with a sine ramp, the target goes from `start_value` (the current or voltage
+at the end of the previous step, a current of zero at the start of the simulation) to `target` within
+`step.ramp_up_time` after the start of the step. Both values are in the units of the target (A, C-rate or V).
+"""
+function ramped_target(step::Union{CurrentStep, VoltageStep, RestStep}, controller, target, start_value)
     if ramp_is_active(step, controller)
         time_in_step = controller.time - controller.step_start_time
         return start_value + sineup(0.0, target - start_value, 0.0, step.ramp_up_time, time_in_step)
@@ -317,20 +330,21 @@ function update_control_target!(state, state0, step::CurrentStep)
         start_value = start_value / value(only(state.Capacity))
     end
 
-    controller.target = ramped_current(step, controller, target, start_value)
+    controller.target = ramped_target(step, controller, target, start_value)
     controller.target_is_voltage = false
     return controller.target_is_c_rate = step.is_c_rate
 
 end
 
 function update_control_target!(state, state0, step::VoltageStep)
-    state.Controller.target = step.value
-    return state.Controller.target_is_voltage = true
+    controller = state.Controller
+    controller.target = ramped_target(step, controller, step.value, controller.step_start_voltage)
+    return controller.target_is_voltage = true
 end
 
 function update_control_target!(state, state0, step::RestStep)
     controller = state.Controller
-    controller.target = ramped_current(step, controller, 0.0, controller.step_start_current)
+    controller.target = ramped_target(step, controller, 0.0, controller.step_start_current)
     return controller.target_is_voltage = false
 end
 

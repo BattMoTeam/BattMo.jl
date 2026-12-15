@@ -100,17 +100,19 @@ function set_control_step!(controller, controller0, protocol::ControlProtocol, s
         controller.cycle_count = controller0.cycle_count
         controller.step_start_time = controller0.step_start_time
         controller.step_start_current = controller0.step_start_current
+        controller.step_start_voltage = controller0.step_start_voltage
         controller.group_start_time = controller0.group_start_time
 
     elseif step_count < number_of_steps
         # Switch to the next control step (or, when a group has run out of time, to the first step after the group).
-        # The current at the switch is the start of the ramp up of the new step, see ramped_current.
+        # The current and voltage at the switch are the start of the ramp up of the new step, see ramped_target.
         index = step_count + 1
         controller.step = protocol.steps[index]
         controller.step_index = protocol.step_indices[index]
         controller.cycle_count = protocol.cycle_counts[index]
         controller.step_start_time = controller0.time
         controller.step_start_current = controller0.current
+        controller.step_start_voltage = controller0.voltage
         # Entering a group by its first step starts the group time
         controller.group_start_time = protocol.group_first[index] == index ? controller0.time : controller0.group_start_time
 
@@ -123,6 +125,7 @@ function set_control_step!(controller, controller0, protocol::ControlProtocol, s
         controller.cycle_count = protocol.final_cycle_count
         controller.step_start_time = controller0.step_start_time
         controller.step_start_current = controller0.step_start_current
+        controller.step_start_voltage = controller0.step_start_voltage
         controller.group_start_time = controller0.group_start_time
     end
 

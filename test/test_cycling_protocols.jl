@@ -1,89 +1,88 @@
 using BattMo
 using Test
 
+cccv_test_protocol(; kwargs...) = CyclingProtocol(
+    merge(
+        Dict{String, Any}(
+            "Protocol" => "CCCV",
+            "InitialControl" => "charging",
+            "CRate" => 1.0,
+            "DRate" => 1.0,
+            "TotalNumberOfCycles" => 1,
+            "LowerVoltageLimit" => 3.0,
+            "UpperVoltageLimit" => 4.0,
+            "CurrentChangeLimit" => 1.0e-4,
+            "VoltageChangeLimit" => 1.0e-4,
+        ),
+        Dict{String, Any}(String(key) => value for (key, value) in kwargs),
+    )
+)
+
 @testset "CCCV switch ramp-up" begin
-    policy = BattMo.CyclingCVPolicy(
-        3.0,
-        4.0,
-        1.0e-4,
-        1.0e-4,
-        "charging",
-        1;
-        ImaxDischarge = 1.0,
-        ImaxCharge = 1.0,
-        use_ramp_up = true,
-        rampup_time = 100.0,
-    )
+    control_steps = cycling_protocol_to_control_steps(cccv_test_protocol())
 
-    controller0 = BattMo.CcCvController()
-    controller0.ctrlType = BattMo.cc_charge1
-    controller0.time = 0.0
-    controller0.target = -1.0
+    # The previous converged state is in the termination region of the CC charge (the upper voltage limit 4.0 V with
+    # a relative tolerance of 1e-4) and the current state is past it, so the control switches to the CV step.
+    function switch_to_cv(protocol)
+        controller0 = BattMo.initial_controller(protocol)
+        controller0.voltage = 4.0003
+        controller0.current = -1.0
+        state0 = (Controller = controller0, ElectricPotential = [4.0003], Current = [-1.0])
+        state = (Controller = copy(controller0), ElectricPotential = [4.01], Current = [-0.8])
+        BattMo.update_controller!(state, state0, protocol, 10.0)
+        return state, state0
+    end
 
-    controller = copy(controller0)
+    protocol = BattMo.ControlProtocol(control_steps, 0.5; capacity = 1.0, use_ramp_up = true, ramp_up_time = 100.0)
+    state, state0 = switch_to_cv(protocol)
+    controller = state.Controller
 
-    state0 = (
-        Controller = controller0,
-        ElectricPotential = [4.0],
-        Current = [-1.0],
-    )
-    state = (
-        Controller = controller,
-        ElectricPotential = [4.01],
-        Current = [-0.8],
-    )
+    @test controller.step isa BattMo.VoltageStep
+    @test controller.step_count == 1
+    @test controller.step_start_voltage ≈ 4.0003
+    @test BattMo.ramp_is_active(controller.step, controller)
 
-    BattMo.update_control_type_in_controller!(state, state0, policy, 10.0)
-
-    @test controller.ctrlType == BattMo.cv_charge2
-    @test controller.ramp_active
-    @test controller.ramp_target_is_voltage
-
-    BattMo.update_values_in_controller!(state, policy)
-
+    # The voltage target is ramped from the voltage at the switch to the voltage of the CV step
     @test controller.target_is_voltage
-    @test controller.target ≈ 4.01
+    @test 4.0 < controller.target < 4.0003
 
-    controller.time = 60.0
-    BattMo.update_values_in_controller!(state, policy)
+    controller.time = controller.step_start_time
+    BattMo.update_control_target!(state, state0, controller.step)
+    @test controller.target ≈ 4.0003
 
-    @test 4.0 < controller.target < 4.01
+    controller.time = controller.step_start_time + 100.0
+    BattMo.update_control_target!(state, state0, controller.step)
+    @test !BattMo.ramp_is_active(controller.step, controller)
+    @test controller.target == 4.0
+
+    # Without ramp-up, the target is the voltage of the CV step at once
+    protocol = BattMo.ControlProtocol(control_steps, 0.5; capacity = 1.0, use_ramp_up = false)
+    state, _ = switch_to_cv(protocol)
+    @test state.Controller.step isa BattMo.VoltageStep
+    @test state.Controller.target == 4.0
 end
 
 @testset "CCCV CVCurrentCutoff" begin
-    policy = BattMo.CyclingCVPolicy(
-        3.0,
-        4.0,
-        1.0e-4,
-        1.0e-4,
-        "charging",
-        1;
-        ImaxDischarge = 1.0,
-        ImaxCharge = 1.0,
-        cv_current_cutoff = 0.05,
-    )
+    control_steps = cycling_protocol_to_control_steps(cccv_test_protocol(; CVCurrentCutoff = 0.05))
+    protocol = BattMo.ControlProtocol(control_steps, 0.5; capacity = 1.0)
+    cv_step = protocol.steps[2]
+    @test cv_step isa BattMo.VoltageStep
+    @test cv_step.termination isa BattMo.CurrentTermination
 
-    controller = BattMo.CcCvController()
-    controller.ctrlType = BattMo.cv_charge2
-    controller.dIdt = 1.0
+    # The CV step terminates when the absolute current falls below the cutoff, within a relative tolerance of 1e-2
+    function cv_state(current)
+        controller = BattMo.initial_controller(protocol)
+        controller.current = current
+        return (Controller = controller,)
+    end
 
-    before_state = (
-        Controller = controller,
-        ElectricPotential = [4.0],
-        Current = [-0.06],
-    )
-    before_flags = BattMo.setupRegionSwitchFlags(policy, before_state, BattMo.cv_charge2)
-    @test before_flags.beforeSwitchRegion
-    @test !before_flags.afterSwitchRegion
+    before = BattMo.get_status_on_termination_region(cv_step.termination, cv_state(-0.06))
+    @test before.before_termination_region
+    @test !before.after_termination_region
 
-    after_state = (
-        Controller = controller,
-        ElectricPotential = [4.0],
-        Current = [-0.04],
-    )
-    after_flags = BattMo.setupRegionSwitchFlags(policy, after_state, BattMo.cv_charge2)
-    @test !after_flags.beforeSwitchRegion
-    @test after_flags.afterSwitchRegion
+    after = BattMo.get_status_on_termination_region(cv_step.termination, cv_state(-0.04))
+    @test !after.before_termination_region
+    @test after.after_termination_region
 end
 
 @testset "CC without ramp-up keeps one small initial timestep" begin
@@ -181,9 +180,9 @@ end
 
     I_1 = time_series["Current"]
 
-        # The first states resolve the current ramp up, index 6 is the first state after it
-        @test I_1[6] ≈ -5.090421803494574 atol = 1.0e-1
-        @test maximum(I_1) ≈ 5.090421803494574 atol = 1.0e-1
+    # The first states resolve the current ramp up, index 6 is the first state after it
+    @test I_1[6] ≈ -5.090421803494574 atol = 1.0e-1
+    @test maximum(I_1) ≈ 5.090421803494574 atol = 1.0e-1
 
     cycling_protocol["CRate"] = 2
     cycling_protocol["DRate"] = 2
@@ -193,8 +192,8 @@ end
 
     I_2 = time_series["Current"]
 
-        @test I_2[6] ≈ I_1[6] * 2 atol = 1.0e-2
-        @test maximum(I_2) ≈ maximum(I_1) * 2 atol = 1.0e-2
+    @test I_2[6] ≈ I_1[6] * 2 atol = 1.0e-2
+    @test maximum(I_2) ≈ maximum(I_1) * 2 atol = 1.0e-2
 
 
     ############################
@@ -211,10 +210,9 @@ end
 
     I_1 = time_series["Current"]
 
-
-        # The first states resolve the current ramp up, index 6 is the first state after it
-        @test I_1[6] ≈ -5.090421803494574 atol = 1.0e-1
-        @test maximum(I_1) ≈ 5.090421803494574 atol = 1.0e-1
+    # The first states resolve the current ramp up, index 6 is the first state after it
+    @test I_1[6] ≈ -5.090421803494574 atol = 1.0e-1
+    @test maximum(I_1) ≈ 5.090421803494574 atol = 1.0e-1
 
     cycling_protocol["CRate"] = 2
     cycling_protocol["DRate"] = 2
@@ -224,13 +222,8 @@ end
 
     I_2 = time_series["Current"]
 
-        @test I_2[6] ≈ I_1[6] * 2 atol = 1.0e-2
-        @test maximum(I_2) ≈ maximum(I_1) * 2 atol = 1.0e-2
-
-        true
-
-    end
-
+    @test I_2[6] ≈ I_1[6] * 2 atol = 1.0e-2
+    @test maximum(I_2) ≈ maximum(I_1) * 2 atol = 1.0e-2
 end
 
 

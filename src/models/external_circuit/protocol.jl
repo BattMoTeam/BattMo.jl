@@ -43,8 +43,8 @@ Set up the control protocol from a cycling protocol. The capacity (in Ah) is use
 charge. A "Capacity" (or, for the "Sequence" protocol, a "RateCapacity") given in the cycling protocol takes
 precedence. If no capacity is given, the theoretical cell capacity is computed from the cell parameters.
 
-If the "RampUp" model setting is given, the current is ramped at the start of each current and rest control step,
-from the current at the end of the previous step to the target of the step, see `ramped_current`.
+If the "RampUp" model setting is given, the target is ramped at the start of each current, voltage and rest control
+step, from the current or voltage at the end of the previous step to the target of the step, see `ramped_target`.
 """
 function ControlProtocol(cycling_protocol::CyclingProtocol, input; capacity = nothing, T = Float64)
 
@@ -206,7 +206,7 @@ function setup_control_step(step::AbstractDict, capacity, use_ramp_up, ramp_up_t
             return CurrentStep(value, step["Direction"], termination; use_ramp_up, ramp_up_time)
         end
     elseif control_type == "Voltage"
-        return VoltageStep(value, termination)
+        return VoltageStep(value, termination; use_ramp_up, ramp_up_time)
     elseif control_type == "Power"
         return PowerStep(value, step["Direction"], termination)
     elseif control_type == "Rest"
