@@ -64,11 +64,10 @@ function update_control_step!(state, state0, protocol::ControlProtocol, dt)
             next_step_count = step_count_after_group(protocol, controller0)
 
         elseif is_last_control_step(protocol, controller0)
-            # Nothing follows the last control step, so there is no need to end it within its termination region. It
-            # ends as soon as the state is past the termination region, and the simulation stops. Once ended within a
-            # time step, it is not resumed.
-            switch = controller.step_count != controller0.step_count ||
-                get_status_on_termination_region(termination, state).after_termination_region
+            # Nothing follows the last control step. Like the other steps, it ends within its termination region (see
+            # last_step_is_overshot), and the simulation stops with the first converged state that reaches its limit
+            # (see experiment_has_ended). The control is therefore not switched.
+            switch = false
 
         elseif !get_status_on_termination_region(termination, state0).before_termination_region
             # We entered the termination region in the previous time step. We consider switching control.
@@ -118,8 +117,8 @@ function set_control_step!(controller, controller0, protocol::ControlProtocol, s
 
     else
         # The last control step has terminated. We keep its control for this time step and flag the end of the
-        # experiment by setting step_count past the last step. The simulation is stopped by the post-ministep hook set
-        # up in solver_configuration.
+        # experiment by setting step_count past the last step. The simulation stops with this state, see
+        # experiment_has_ended.
         controller.step = controller0.step
         controller.step_index = controller0.step_index
         controller.cycle_count = protocol.final_cycle_count
@@ -175,8 +174,8 @@ function check_constraints(model, storage)
 
     if controller.step_count == controller0.step_count
         if is_last_control_step(protocol, controller)
-            # The last control step ends as soon as the state is past its termination region, see update_control_step!,
-            # so the time step is not cut for it
+            # The control cannot switch, so more Newton iterations would not help. A state past the termination
+            # region of the last step is rejected after convergence instead, see last_step_is_overshot.
             return true
         end
         # The control has not switched: the state should not be past the termination region of the step
@@ -188,4 +187,18 @@ function check_constraints(model, storage)
         return true
     end
 
+end
+
+
+"""
+	last_step_is_overshot(protocol, controller, state)
+
+Whether the converged `state` is past the termination region of the last control step. The time step is then cut (by
+the post-ministep hook set up in solver_configuration), so that the experiment ends within the termination region, see
+experiment_has_ended. The time step is cut at once: unlike the other steps, the last step cannot switch, so further
+Newton iterations, as check_constraints asks for the other steps, would not help.
+"""
+function last_step_is_overshot(protocol::ControlProtocol, controller, state)
+    return is_last_control_step(protocol, controller) &&
+        get_constraint_status(controller.step.termination, state).after_termination_region
 end

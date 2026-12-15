@@ -459,10 +459,6 @@ function simulate_battmo_case_for_calibration(
     end
     # The adjoint needs the state after every ministep, also when ExpandSubstates is off.
     config[:output_substates] = true
-    # The adjoint uses the states and reports as Jutul returns them, see restore_experiment_end_states!.
-    if haskey(config.values, :keep_experiment_end_states)
-        config[:keep_experiment_end_states] = false
-    end
     result = Jutul.simulate!(
         simulator,
         case.dt,

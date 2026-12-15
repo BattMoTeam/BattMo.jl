@@ -251,16 +251,16 @@ end
 
     c_pe = states["PositiveElectrode"]["ActiveMaterial"]["SurfaceConcentration"]
 
-    @test length(I) ≈ 73 atol = 0
+    @test length(I) ≈ 74 atol = 0
     @test I[2] ≈ 2.2957366076223953 atol = 1.0e-1
     @test V[2] ≈ 4.052549590713088 atol = 1.0e-1
     @test I[50] ≈ 5.090421803494574 atol = 1.0e-1
     @test V[50] ≈ 3.387878052062845 atol = 1.0e-1
     @test I[end] ≈ 5.090421803494574 atol = 1.0e-1
-    @test V[end] ≈ 2.525881189309425 atol = 1.0e-1
+    @test V[end] ≈ 2.399796168504992 atol = 1.0e-1
 
     @test c_pe[2, 23] ≈ 18084.221948561288 atol = 1.0e-1
-    @test c_pe[end, 23] ≈ 57329.88050522005 atol = 1.0e-1
+    @test c_pe[end, 23] ≈ 57595.21288855387 atol = 1.0e-1
 
 
     cell_parameters = load_cell_parameters(; from_default_set = "xu_2015")
@@ -277,7 +277,7 @@ end
 
     c_pe = states["PositiveElectrode"]["ActiveMaterial"]["SurfaceConcentration"]
 
-    @test length(I) ≈ 66 atol = 0
+    @test length(I) ≈ 67 atol = 0
     @test I[2] ≈ 0.06995247074831962 atol = 1.0e-1
     @test V[2] ≈ 3.274161650306443 atol = 1.0e-1
     @test I[50] ≈ 0.15510820410462878 atol = 1.0e-1
@@ -286,5 +286,5 @@ end
     @test V[end] ≈ 2.4828541359956477 atol = 1.0e-1
 
     @test c_pe[2, 23] ≈ 4136.663569002932 atol = 1.0e-1
-    @test c_pe[end, 23] ≈ 23253.507723804327 atol = 1.0e-1
+    @test c_pe[end, 23] ≈ 23860.002648515187 atol = 1.0e-1
 end

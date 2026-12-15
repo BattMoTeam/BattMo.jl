@@ -286,6 +286,24 @@ end
 
 
 """
+	limit_is_reached(T, state)
+
+Whether the state has reached the limit of the termination itself, rather than only its termination region. Used to
+end the last control step, see experiment_has_ended. The time terminations keep their tolerance, as the time stepping
+lands on their end (see time_stepping.jl).
+"""
+limit_is_reached(T::AbstractTerminationCriterion, state) = !get_status_on_termination_region(without_tolerance(T), state).before_termination_region
+
+without_tolerance(T::AbstractTerminationCriterion) = T
+without_tolerance(T::VoltageTermination) = VoltageTermination(T.end_voltage, T.comparison, zero(T.tolerance))
+without_tolerance(T::VoltageChangeTermination) = VoltageChangeTermination(T.end_voltage_change, T.comparison, zero(T.tolerance))
+without_tolerance(T::CurrentTermination) = CurrentTermination(T.end_current, T.comparison, zero(T.tolerance))
+without_tolerance(T::CurrentChangeTermination) = CurrentChangeTermination(T.end_current_change, T.comparison, zero(T.tolerance))
+without_tolerance(T::StateOfChargeTermination) = StateOfChargeTermination(T.end_state_of_charge, T.comparison, zero(T.tolerance))
+without_tolerance(T::AnyTermination) = AnyTermination(AbstractTerminationCriterion[without_tolerance(condition) for condition in T.conditions])
+
+
+"""
 Status used to anticipate a switch of control step, see expected_next_step in time_stepping.jl. The change rate
 terminations have a wide termination region in which the state can stay for many time steps, so they are not used to
 anticipate a switch.

@@ -634,7 +634,7 @@ end
     @test isapprox(step_start(3) - step_start(2), rests[1]; atol = 1.0e-3)
     @test isapprox(step_start(4) - step_start(3), discharge_duration; atol = 1.0e-3)
     # The output includes the states up to the end of the last rest, also those of the report step in which the
-    # simulation is stopped, see restore_experiment_end_states!.
+    # simulation is stopped, see ExperimentEnd.
     @test isapprox(time[end] - step_start(4), rests[2]; atol = 1.0e-3)
     @test length(output.jutul_output.reports) == length(output.jutul_output.report_indices)
 
@@ -680,4 +680,36 @@ end
     @test cccv_simulation(Dict("DRate" => 0.0)) isa Simulation
     @test_throws ErrorException cccv_simulation(Dict("EndAfterConstantVoltage" => false); without = ("DRate",))
     @test_throws ErrorException cccv_simulation(Dict("EndAfterConstantVoltage" => false, "DRate" => 0.0))
+end
+
+@testset "Sequence output ends with the state that ends its last step" begin
+    cell_parameters = load_cell_parameters(; from_default_set = "chen_2020")
+    model = LithiumIonBattery()
+    discharge = Dict(
+        "Protocol" => "CC",
+        "InitialControl" => "discharging",
+        "DRate" => 1.0,
+        "TotalNumberOfCycles" => 0,
+        "LowerVoltageLimit" => 3.0,
+        "UpperVoltageLimit" => 4.2,
+    )
+    sequence(steps) = CyclingProtocol(Dict("Protocol" => "Sequence", "InitialStateOfCharge" => 1.0, "Steps" => steps))
+
+    # The state that ends the last step (within its termination region) is the last one output, also when the step
+    # ends within a report step.
+    protocol = sequence([discharge])
+    output = solve(Simulation(model, cell_parameters, protocol); info_level = -1)
+    @test sequence_step_index(output, protocol)[end] == 1
+    @test length(output.jutul_output.states) == length(output.jutul_output.reports)
+    @test isapprox(control_voltage(output)[end], 3.0; rtol = 1.0e-3)
+
+    # A rest much shorter than a report step, which ends in the same report step as the discharge before it.
+    rest = Dict("Protocol" => "Rest", "Duration" => 1.0)
+    protocol = sequence([discharge, rest])
+    output = solve(Simulation(model, cell_parameters, protocol); info_level = -1, expand_substates = true)
+    step_index = sequence_step_index(output, protocol)
+    controllers = control_controller(output)
+    @test step_index[end] == 2
+    rest_start = controllers[findfirst(==(2), step_index)].step_start_time
+    @test isapprox(controllers[end].time - rest_start, rest["Duration"]; atol = 1.0e-3)
 end

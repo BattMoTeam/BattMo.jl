@@ -245,6 +245,26 @@ end
 
 is_last_control_step(protocol::ControlProtocol, controller) = controller.step_count == length(protocol.steps) - 1
 
+"""
+	experiment_has_ended(protocol, controller, state)
+
+Whether the converged `state`, with its `controller`, ends the experiment: the state has reached the limit of the last
+control step (see limit_is_reached; time steps that jump past its termination region are cut, see
+last_step_is_overshot), or the duration of the last group of steps has run out. The simulation stops with this state,
+see ExperimentEnd in simulation.jl.
+"""
+function experiment_has_ended(protocol::ControlProtocol, controller, state)
+    if experiment_is_finished(protocol, controller)
+        return true
+    elseif group_time_is_up(protocol, controller)
+        return step_count_after_group(protocol, controller) >= length(protocol.steps)
+    elseif is_last_control_step(protocol, controller)
+        return limit_is_reached(controller.step.termination, state)
+    else
+        return false
+    end
+end
+
 
 #############################################################
 # Groups of control steps with a duration

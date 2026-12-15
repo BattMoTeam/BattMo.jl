@@ -97,7 +97,6 @@ function run_simulation(simulation_input::MatlabInput; solver_settings::Union{So
     end
 
     states, reports = simulate(state0, simulator, timesteps; forces = forces, config = cfg)
-    restore_experiment_end_states!(states, reports)
 
     extra = Dict(
         :simulator => simulator,

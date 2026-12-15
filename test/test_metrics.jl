@@ -29,8 +29,8 @@ metrics_test_current(time, voltage) = 2.0
     discharge_capacity = output.metrics["DischargeCapacity"]
     charge_capacity = output.metrics["ChargeCapacity"]
 
-    @test length(cumulative_capacity) ≈ 785 atol = 1
-    @test length(net_capacity) ≈ 785 atol = 1
+    @test length(cumulative_capacity) ≈ 773 atol = 1
+    @test length(net_capacity) ≈ 773 atol = 1
     @test cumulative_capacity[5] ≈ 0.2828012113052541 atol = 1.0e-1
     @test cumulative_capacity[end - 5] ≈ 23.041417830290328 atol = 1.0e-1
     @test net_capacity[5] ≈ 0.2828012113052541 atol = 1.0e-1
