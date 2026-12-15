@@ -499,6 +499,8 @@ function solve_simulation(
         throw(device_error)
     end
 
+    restore_experiment_end_states!(tmp_states, jutul_reports)
+
     output_states = tmp_states
     report_indices = collect(eachindex(tmp_states))
     if expand_substates
@@ -895,15 +897,44 @@ function solver_configuration(
     # The converged states are checked against the termination of the control steps, see check_constraints
     cfg[:tolerances][:global_convergence_check_function] = (model, storage) -> check_constraints(model, storage)
 
+    # The simulation stops once the last control step has terminated. Jutul then does not store the report step in
+    # which it is stopped, neither its state nor its substates. The hook therefore keeps the states of the current
+    # report step itself (only the last one, unless substates are output) and attaches them to the report of the
+    # ministep that stops the simulation, see restore_experiment_end_states!.
+    Jutul.add_option!(
+        cfg, :keep_experiment_end_states, true,
+        "Keep the states of the report step in which the experiment ends, which Jutul does not store.", types = Bool,
+    )
+    end_states = Any[]
+    end_states_report_step = Ref(-1)
+    end_states_time = Ref(0.0)
+
     function post_hook(done, report, sim, dt, forces, max_iter, cfg)
 
         m = get_simulator_model(sim)
         # On a device backend, the Control model is evaluated on the host, see control_states
         control_state, _ = control_states(get_simulator_storage(sim), m)
 
-        # The simulation stops once the last control step has terminated. Jutul does not store the state of the time
-        # step in which the simulation is stopped, so the output ends with the last state before the termination.
-        report[:stopnow] = experiment_is_finished(m[:Control].system.protocol, control_state.Controller)
+        finished = done && experiment_is_finished(m[:Control].system.protocol, control_state.Controller)
+        report[:stopnow] = finished
+
+        # Until the ministep is accepted, state0 of the storage is the last accepted state, at the time
+        # rec.subrecorder.time within the current report step (zero at its start, where the state is already stored).
+        rec = Jutul.progress_recorder(sim)
+        if rec.recorder.step != end_states_report_step[]
+            empty!(end_states)
+            end_states_report_step[] = rec.recorder.step
+            end_states_time[] = 0.0
+        end
+        output_substates = cfg[:output_substates]
+        if cfg[:keep_experiment_end_states] && rec.subrecorder.time > end_states_time[] && (finished || output_substates)
+            output_substates || empty!(end_states)
+            push!(end_states, Jutul.get_output_state(sim))
+            end_states_time[] = rec.subrecorder.time
+        end
+        if finished && cfg[:keep_experiment_end_states]
+            report[:experiment_end_states] = copy(end_states)
+        end
 
         return (done, report)
 
@@ -920,6 +951,47 @@ function solver_configuration(
 
     return cfg
 
+end
+
+
+"""
+	restore_experiment_end_states!(states, reports)
+
+If the simulation was stopped at the end of the experiment, Jutul has not stored the report step in which it stopped.
+Its states up to the end of the experiment, kept by the post-ministep hook (see solver_configuration), are added as
+the last report state, with the earlier ones as its substates. The ministep past the end of the experiment is removed
+from the report, so that the states and the reports match.
+"""
+function restore_experiment_end_states!(states, reports)
+
+    if isempty(reports) || !haskey(reports[end], :ministeps) || isempty(reports[end][:ministeps])
+        return states
+    end
+
+    ministeps = reports[end][:ministeps]
+    end_states = pop!(ministeps[end], :experiment_end_states, nothing)
+    if isnothing(end_states)
+        return states
+    end
+
+    # The states are kept in memory only if all report states are (no output to file)
+    if length(states) != length(reports) - 1
+        return states
+    end
+
+    pop!(ministeps)
+    if isempty(end_states)
+        # The experiment ended at the end of the previous report step, whose state is stored already
+        pop!(reports)
+    else
+        state = end_states[end]
+        if length(end_states) > 1
+            state[:substates] = end_states[1:(end - 1)]
+        end
+        push!(states, state)
+    end
+
+    return states
 end
 
 

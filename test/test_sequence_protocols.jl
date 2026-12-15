@@ -633,10 +633,10 @@ end
     step_start(k) = controllers[first_state(k)].step_start_time
     @test isapprox(step_start(3) - step_start(2), rests[1]; atol = 1.0e-3)
     @test isapprox(step_start(4) - step_start(3), discharge_duration; atol = 1.0e-3)
-    # The simulation is stopped once the last step has ended, and the time step in which it is stopped is not stored
-    # (see the post-ministep hook in solver_configuration), so the output can end before the end of the last rest.
-    @test_broken isapprox(time[end] - step_start(4), rests[2]; atol = 1.0e-3)
-    @test time[end] - step_start(4) <= rests[2] + 1.0e-3
+    # The output includes the states up to the end of the last rest, also those of the report step in which the
+    # simulation is stopped, see restore_experiment_end_states!.
+    @test isapprox(time[end] - step_start(4), rests[2]; atol = 1.0e-3)
+    @test length(output.jutul_output.reports) == length(output.jutul_output.report_indices)
 
     # The discharge passes a fixed charge. The ramp at its start is given back at the start of the next rest. The
     # current of each implicit time step is its end value, so the charge is a sum, not a trapezoidal integral. The sum

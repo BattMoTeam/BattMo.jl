@@ -280,13 +280,19 @@ end
 ##################################################
 # Breakpoints: times (relative to the start of the step) that the time stepping should land on exactly, see
 # time_stepping.jl. Returns the first breakpoint after `time_in_step`, or Inf if there is none.
+#
+# The time points of a current series that are less than `minimum_series_gap` after `time_in_step` are skipped: such
+# a time step could not resolve the change of the current anyway, and can be too short to converge. The charge is
+# still exact, since each time step applies the average of the series current over the time step (see
+# CurrentSeriesStep).
 
-function next_breakpoint(step::AbstractControlStep, time_in_step)
+function next_breakpoint(step::AbstractControlStep, time_in_step; minimum_series_gap = 0.0)
     return next_breakpoint(step.termination, time_in_step)
 end
 
-function next_breakpoint(step::CurrentSeriesStep, time_in_step)
-    index = findfirst(t -> t > time_in_step + BREAKPOINT_TOLERANCE, step.times)
+function next_breakpoint(step::CurrentSeriesStep, time_in_step; minimum_series_gap = 0.0)
+    gap = max(BREAKPOINT_TOLERANCE, minimum_series_gap)
+    index = findfirst(t -> t > time_in_step + gap, step.times)
     series_breakpoint = isnothing(index) ? Inf : step.times[index]
     return min(series_breakpoint, next_breakpoint(step.termination, time_in_step))
 end

@@ -23,6 +23,8 @@ simulation from the controller of the last converged state.
 
 The time to the next breakpoint is divided into equal time steps no longer than the maximum time step, and, after the
 first time step, twice the previous time step. In this way, the last time step before a breakpoint is not a tiny one.
+Time points of a current series closer than `SERIES_GAP_FRACTION` times this longest time step are skipped, see
+next_breakpoint.
 """
 mutable struct ControlStepTimestepSelector <: Jutul.AbstractTimestepSelector
     maximum_timestep::Float64 # limit for the next time step, Inf if there is none
@@ -41,13 +43,17 @@ end
 Jutul.valid_timestep(sel::ControlStepTimestepSelector, dt) = min(dt, sel.maximum_timestep)
 
 
+# Fraction of the longest time step below which the time points of a current series are not landed on
+const SERIES_GAP_FRACTION = 1.0e-2
+
 function update_maximum_timestep!(sel::ControlStepTimestepSelector, sim, longest)
 
     model = get_simulator_model(sim)
     protocol = model[:Control].system.protocol
     _, state0 = control_states(get_simulator_storage(sim), model)
 
-    dt = time_to_next_breakpoint(protocol, state0[:Controller], state0)
+    minimum_series_gap = isfinite(longest) ? SERIES_GAP_FRACTION * longest : 0.0
+    dt = time_to_next_breakpoint(protocol, state0[:Controller], state0; minimum_series_gap)
 
     if isfinite(dt) && isfinite(longest) && longest > 0
         dt = dt / ceil(dt / longest)
@@ -159,7 +165,7 @@ probably switch in the next time step, so that the breakpoints of the next step 
 account. If the duration of the group has run out, the control switches to the first step after the group in the next
 time step.
 """
-function time_to_next_breakpoint(protocol::ControlProtocol, controller, state)
+function time_to_next_breakpoint(protocol::ControlProtocol, controller, state; minimum_series_gap = 0.0)
 
     if experiment_is_finished(protocol, controller)
         return Inf
@@ -172,7 +178,7 @@ function time_to_next_breakpoint(protocol::ControlProtocol, controller, state)
     step = controller.step
     time_in_step = value(controller.time - controller.step_start_time)
 
-    dt = next_breakpoint(step, time_in_step) - time_in_step
+    dt = next_breakpoint(step, time_in_step; minimum_series_gap) - time_in_step
 
     remaining = remaining_group_time(protocol, controller)
     if !isnothing(remaining)

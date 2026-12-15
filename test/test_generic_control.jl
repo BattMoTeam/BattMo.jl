@@ -316,6 +316,9 @@ using Test
         @test BattMo.next_breakpoint(series, 0.0) == 7.0
         @test BattMo.next_breakpoint(series, 7.0) == 14.0
         @test BattMo.next_breakpoint(series, 14.0) == Inf
+        # Time points closer than the given gap are skipped
+        @test BattMo.next_breakpoint(series, 0.0; minimum_series_gap = 10.0) == 14.0
+        @test BattMo.next_breakpoint(series, 0.0; minimum_series_gap = 20.0) == Inf
         rest = BattMo.RestStep(BattMo.AnyTermination([BattMo.TimeTermination(30.0, 1.0e-3), BattMo.VoltageTermination(3.0, "below", 1.0e-3)]))
         @test BattMo.next_breakpoint(rest, 10.0) == 30.0
         @test BattMo.next_breakpoint(rest, 30.0) == Inf
