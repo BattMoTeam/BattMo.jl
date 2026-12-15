@@ -239,48 +239,7 @@ function computeEnergyEfficiency(inputparams::AdvancedDictInput)
 end
 
 function computeEnergyEfficiency(states; cycle_number = nothing)
-
-    t = [state[:Control][:Controller].time for state in states]
-    E = [state[:Control][:ElectricPotential][1] for state in states]
-    I = [state[:Control][:Current][1] for state in states]
-
-    if !isnothing(cycle_number)
-        cycle_array = [state[:Control][:Controller].cycle_count for state in states]
-        total_number_of_cycles = states[end][:Control][:Controller].cycle_count
-
-        cycle_index = findall(x -> x == cycle_number, cycle_array)
-
-        I = I[cycle_index]
-        t = t[cycle_index]
-        E = E[cycle_index]
-    end
-
-    Iref = copy(I)
-
-    dt = diff(t)
-
-    Emid = (E[2:end] + E[1:(end - 1)]) ./ 2
-
-    # discharge energy
-
-    I[I .< 0] .= 0
-    Imid = (I[2:end] .+ I[1:(end - 1)]) ./ 2
-
-    energy_discharge = sum(Emid .* Imid .* dt)
-
-    # charge energy
-
-    I = copy(Iref)
-
-    I[I .> 0] .= 0
-    Imid = (I[2:end] .+ I[1:(end - 1)]) / 2
-
-    energy_charge = -sum(Emid .* Imid .* dt)
-
-    efficiency = energy_discharge / energy_charge
-
-    return efficiency * 100 # %
-
+    return compute_round_trip_efficiency(states; cycle_number = cycle_number)
 end
 function computeDischargeEnergy(inputparams::AdvancedDictInput)
     # setup a schedule with just discharge half cycle and very fine refinement

@@ -74,8 +74,15 @@ end
         output = (; states)
         all_metrics = get_output_metrics(output)
         @test isempty(all_metrics["CycleIndex"])
-        @test all_metrics["DischargeCapacity"] ≈ [4.0 / hour] atol = 1.0e-12 rtol = 0
-        @test all_metrics["ChargeCapacity"] ≈ [4.0 / hour] atol = 1.0e-12 rtol = 0
+        # 1 s of discharge at 2 A followed by 1 s of charge at 2 A, at 3 V
+        @test all_metrics["DischargeCapacity"] ≈ [2.0 / hour] atol = 1.0e-12 rtol = 0
+        @test all_metrics["ChargeCapacity"] ≈ [2.0 / hour] atol = 1.0e-12 rtol = 0
+        @test all_metrics["DischargeEnergy"] ≈ [6.0 / hour] atol = 1.0e-12 rtol = 0
+        @test all_metrics["ChargeEnergy"] ≈ [6.0 / hour] atol = 1.0e-12 rtol = 0
+        @test all_metrics["RoundTripEfficiency"] ≈ [100.0]
+        # Without any charging the round trip efficiency is undefined
+        discharge_only = (; states = [states[1], states[2]])
+        @test isnan(only(get_output_metrics(discharge_only)["RoundTripEfficiency"]))
         @test isempty(get_output_metrics(output; metrics = String[]))
         @test Set(keys(get_output_metrics(output; metrics = ["DischargeCapacity"]))) == Set(["DischargeCapacity"])
     end
@@ -93,7 +100,9 @@ end
             ),
         ], 0.5; capacity = 1.0
     )
-    times = [0.0, 1.0, 2.0, 3.0, 4.0]
+    # As in a simulation output, the initial state is not included and each state carries the current applied over the
+    # time step ending at that state: 2 s of discharge at 2 A, then 2 s of charge at 2 A.
+    times = [1.0, 2.0, 3.0, 4.0, 5.0]
     currents = [2.0, 2.0, -2.0, -2.0, 0.0]
     cycles = [1, 1, 1, 1, 2]
     states = [
@@ -108,13 +117,16 @@ end
     hour = Jutul.si_unit("hour")
     all_metrics = get_output_metrics(output)
     @test all_metrics["CycleIndex"] == [1]
-    @test all_metrics["DischargeCapacity"] ≈ [2.0 / hour] atol = 1.0e-12 rtol = 0
-    @test all_metrics["ChargeCapacity"] ≈ [2.0 / hour] atol = 1.0e-12 rtol = 0
+    @test all_metrics["DischargeCapacity"] ≈ [4.0 / hour] atol = 1.0e-12 rtol = 0
+    @test all_metrics["ChargeCapacity"] ≈ [4.0 / hour] atol = 1.0e-12 rtol = 0
+    @test all_metrics["DischargeEnergy"] ≈ [12.0 / hour] atol = 1.0e-12 rtol = 0
+    @test all_metrics["ChargeEnergy"] ≈ [12.0 / hour] atol = 1.0e-12 rtol = 0
+    @test all_metrics["RoundTripEfficiency"] ≈ [100.0]
 
     selected = get_output_metrics(output; metrics = ["CycleIndex", "DischargeCapacity"])
     @test Set(keys(selected)) == Set(["CycleIndex", "DischargeCapacity"])
     @test selected["CycleIndex"] == [1]
-    @test selected["DischargeCapacity"] ≈ [2.0 / hour] atol = 1.0e-12 rtol = 0
+    @test selected["DischargeCapacity"] ≈ [4.0 / hour] atol = 1.0e-12 rtol = 0
     @test isempty(get_output_metrics(output; metrics = String[]))
     @test_throws "Metric \"UnknownMetric\" is not available." get_output_metrics(
         output; metrics = ["DischargeCapacity", "UnknownMetric"],
