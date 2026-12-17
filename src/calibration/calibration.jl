@@ -293,10 +293,13 @@ function solve_calibration(
     adj_cache = Dict()
 
     setup_battmo_case(X, step_info = missing) = setup_battmo_case_for_calibration(X, sim, x_setup, step_info)
-    solve_and_differentiate(x) = solve_and_differentiate_for_calibration(
-        x, setup_battmo_case, vc, objective, solver_settings;
-        adj_cache = adj_cache,
-        backend_arg,
+    solve_and_differentiate = with_failed_simulation_penalty(
+        (x, failure_objective) -> solve_and_differentiate_for_calibration(
+            x, setup_battmo_case, vc, objective, solver_settings;
+            adj_cache = adj_cache,
+            backend_arg,
+            failure_objective,
+        )
     )
     jutul_message("Calibration", "Starting calibration of $(length(x0)) parameters.", color = :green)
 
@@ -342,9 +345,18 @@ function solve_and_differentiate_for_calibration(
         adj_cache = Dict(),
         backend_arg = NamedTuple(),
         gradient = true,
+        failure_objective = nothing,
     )
     case = setup_battmo_case(x)
     packed_steps = simulate_battmo_case_for_calibration(vc, case, solver_settings)
+    if isnothing(packed_steps)
+        # The forward simulation failed for these parameter values, see with_failed_simulation_penalty
+        if isnothing(failure_objective)
+            error("The forward simulation of the calibration failed for the parameter values $x.")
+        end
+        @warn "The forward simulation of the calibration failed for the parameter values $x. The optimizer is given the objective value $failure_objective."
+        return (failure_objective, gradient ? zeros(length(x)) : missing)
+    end
 
     # Evaluate the objective function
     wrapped_objective = Jutul.adjoint_wrap_objective(objective, case.model)
@@ -467,16 +479,43 @@ function simulate_battmo_case_for_calibration(
         forces = case.forces,
         config = config,
     )
-    # last_solves = result.reports[end][:ministeps][end]
-    # if !result.reports[end][:ministeps][end][:success]
-    # TODO: handle case where the solver fails.
-    #    g = fill(1e20, length(x))
-    #    return (1e20, g)
-    #end
-    if isempty(result.states)
-        throw(ArgumentError("The calibration simulation did not complete any report step."))
+    if !calibration_simulation_is_complete(result)
+        return nothing
     end
     # Tag each ministep with its report step, so that the objective and the adjoint use
     # exactly the steps that the solver took.
     return Jutul.AdjointPackedResult(result, case)
+end
+
+"""
+	calibration_simulation_is_complete(result)
+
+Whether the forward simulation of a calibration ran to its end. Jutul stores a state with each report, except for the
+report step in which the solver failed (or a hook stopped the simulation). A simulation that ends with the experiment
+(see ExperimentEnd) stores the state that ends it, and is complete even if it has fewer report steps than time steps.
+"""
+function calibration_simulation_is_complete(result)
+    return !isempty(result.states) && length(result.states) == length(result.reports)
+end
+
+"""
+	with_failed_simulation_penalty(evaluate)
+
+Wrap `evaluate(x, failure_objective)` (see solve_and_differentiate_for_calibration) for an optimizer. The first
+evaluation, at the initial guess, must succeed. After it, a forward simulation that fails returns the objective value
+10 times that of the initial guess with a zero gradient, so that the line search rejects the step and shortens it. The
+value is finite: the line search of Jutul.LBFGS.box_bfgs does not handle non-finite values.
+"""
+function with_failed_simulation_penalty(evaluate)
+    initial_value = Ref{Union{Nothing, Float64}}(nothing)
+    return function (x)
+        if isnothing(initial_value[])
+            f, g = evaluate(x, nothing)
+            initial_value[] = f
+        else
+            f0 = initial_value[]
+            f, g = evaluate(x, f0 > 0 ? 10.0 * f0 : 1.0)
+        end
+        return (f, g)
+    end
 end

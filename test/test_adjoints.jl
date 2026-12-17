@@ -212,11 +212,26 @@ end
         @test isapprox(cached_gradient, fresh_gradient; atol = 1.0e-12, rtol = 1.0e-8)
     end
 
-    @testset "No completed report step" begin
+    @testset "Failed forward simulation" begin
         failing_settings = deepcopy(solver_settings)
         failing_settings["NonLinearSolver"]["MaxNonLinearIterations"] = 0
         failing_settings["NonLinearSolver"]["MaxTimestepCuts"] = 0
-        @test_throws "did not complete any report step" objective_and_gradient(problem, problem.x0, failing_settings; gradient = false)
+        @test_throws "forward simulation of the calibration failed" objective_and_gradient(problem, problem.x0, failing_settings; gradient = false)
+        # An optimizer is given the penalty value with a zero gradient instead, see with_failed_simulation_penalty
+        value, gradient = @test_logs (:warn, r"forward simulation of the calibration failed") objective_and_gradient(
+            problem, problem.x0, failing_settings; failure_objective = 7.0,
+        )
+        @test value == 7.0
+        @test gradient == zeros(length(problem.x0))
+
+        # The first evaluation, at the initial guess, must succeed. Later failures get 10 times its value.
+        failure_objectives = []
+        evaluate = BattMo.with_failed_simulation_penalty(
+            (x, failure_objective) -> (push!(failure_objectives, failure_objective); (2.0, zero(x)))
+        )
+        evaluate([1.0])
+        evaluate([2.0])
+        @test failure_objectives == [nothing, 20.0]
     end
 
     @testset "Remaining data time weights only the final ministep" begin
@@ -234,4 +249,19 @@ end
     @test sim.cell_parameters.all == original_parameters
     @test time == original_time
     @test voltage == original_voltage
+end
+
+@testset "Adjoint states of a simulation that ends at its voltage limit" begin
+    # The time steps that overshoot the limit of the last control step are rejected by the post-ministep hook. They must
+    # not count as successful ministeps, otherwise the adjoint has more time steps than states.
+    sim = split_step_calibration_simulation()
+    sim = Simulation(LithiumIonBattery(), sim.cell_parameters, sim.cycling_protocol; simulation_settings = sim.settings)
+    output = solve(sim; info_level = -1, output_substates = true)
+    result = output.jutul_output
+    @test length(result.states) < length(sim.time_steps)
+    @test isapprox(output.time_series["Voltage"][end], sim.cycling_protocol["LowerVoltageLimit"]; rtol = 1.0e-3)
+    @test BattMo.calibration_simulation_is_complete(result)
+    states, dt, = Jutul.expand_to_ministeps(result.states, result.reports[eachindex(result.states)])
+    @test length(states) == length(dt)
+    @test isapprox(sum(dt), output.time_series["Time"][end]; rtol = 1.0e-10)
 end

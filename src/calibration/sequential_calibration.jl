@@ -337,14 +337,17 @@ function calibrate_sequential_group(
     )
     problem = setup_sequential_problem(sim, t, voltage; catalog)
     adjoint_cache = Dict()
-    objective_gradient(x) = solve_and_differentiate_for_calibration(
-        x,
-        problem.setup_case,
-        problem.calibration,
-        problem.objective,
-        solver_settings;
-        adj_cache = adjoint_cache,
-        backend_arg,
+    objective_gradient = with_failed_simulation_penalty(
+        (x, failure_objective) -> solve_and_differentiate_for_calibration(
+            x,
+            problem.setup_case,
+            problem.calibration,
+            problem.objective,
+            solver_settings;
+            adj_cache = adjoint_cache,
+            backend_arg,
+            failure_objective,
+        )
     )
     value, x, history = Jutul.LBFGS.box_bfgs(
         copy(problem.x0),

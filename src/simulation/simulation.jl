@@ -905,6 +905,10 @@ function solver_configuration(
             # On a device backend, the Control model is evaluated on the host, see control_states
             state, _ = control_states(get_simulator_storage(sim), m)
             done = !last_step_is_overshot(m[:Control].system.protocol, state.Controller, state)
+            # Jutul sets the success of the ministep before calling the hook. A rejected ministep must not count as
+            # successful, otherwise its time step is counted without a matching state (see Jutul.expand_to_ministeps,
+            # used by the adjoint).
+            report[:success] = done
         end
         return (done, report)
     end
