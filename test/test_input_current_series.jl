@@ -2,16 +2,39 @@ using BattMo
 using Jutul
 using Test
 
+# Control protocol with a single current series step, as set up for the InputCurrentSeries protocol
+function current_series_protocol(times, currents; lower_voltage_limit = 3.0, upper_voltage_limit = 4.2)
+    step = Dict(
+        "ControlType" => "CurrentSeries", "Times" => times, "Currents" => currents,
+        "LowerVoltageLimit" => lower_voltage_limit, "UpperVoltageLimit" => upper_voltage_limit,
+    )
+    return BattMo.ControlProtocol([step], 0.5; capacity = 1.0)
+end
+
+# Control protocol with a single constant current step, standing for the protocols other than a current series
+constant_current_protocol() = BattMo.ControlProtocol([Dict("ControlType" => "Current", "Value" => 1.0, "Direction" => "discharging")], 0.5; capacity = 1.0)
+
+function test_controller(protocol, target, time, target_is_voltage)
+    controller = BattMo.initial_controller(protocol)
+    controller.target = target
+    controller.time = time
+    controller.target_is_voltage = target_is_voltage
+    return controller
+end
+
+series_controller(target, time, target_is_voltage) = test_controller(current_series_protocol([0.0, 10.0], [1.0, 1.0]), target, time, target_is_voltage)
+constant_current_controller(target, time, target_is_voltage) = test_controller(constant_current_protocol(), target, time, target_is_voltage)
+
 @testset "Input current capacity uses accepted interval currents" begin
     times = [0.0, 2.0, 5.0]
     currents = [10.0, -3.0, 2.0]
     states = [
         Dict(
-            :Control => Dict(
-                :Controller => BattMo.InputCurrentController(current, time, false),
-                :Current => [current],
-            ),
-        ) for (time, current) in zip(times, currents)
+                :Control => Dict(
+                    :Controller => series_controller(current, time, false),
+                    :Current => [current],
+                ),
+            ) for (time, current) in zip(times, currents)
     ]
     hour = Jutul.si_unit("hour")
     expected_cumulative = [0.0, 6.0, 12.0] ./ hour
@@ -26,9 +49,9 @@ using Test
     @test BattMo.compute_capacity((; states = states[2:2]), "Net") ≈ [6.0 / hour] atol = 1.0e-12 rtol = 0
     @test BattMo.compute_capacity((; states = states[1:1]), "Net") ≈ [0.0] atol = 1.0e-12 rtol = 0
 
-    # Existing interpolation-based reporting remains unchanged for other policies.
+    # Existing interpolation-based reporting remains unchanged for other protocols.
     for (state, time, current) in zip(states, times, currents)
-        state[:Control][:Controller] = BattMo.FunctionController(current, time, false)
+        state[:Control][:Controller] = constant_current_controller(current, time, false)
     end
     @test BattMo.compute_capacity((; states), "Cumulative") ≈ [0.0, 13.0, 20.5] ./ hour atol = 1.0e-12 rtol = 0
     @test BattMo.compute_capacity((; states), "Net") ≈ [0.0, -7.0, -5.5] ./ hour atol = 1.0e-12 rtol = 0
@@ -39,7 +62,7 @@ end
         target = voltage_control ? 4.2 : current
         return Dict{Symbol, Any}(
             :Control => Dict{Symbol, Any}(
-                :Controller => BattMo.InputCurrentController(target, time, voltage_control),
+                :Controller => series_controller(target, time, voltage_control),
                 :Current => [current],
             ),
         )
@@ -75,11 +98,11 @@ end
     @test isempty(BattMo.expand_report_states(empty(states)).report_indices)
     @test isempty(BattMo.compute_capacity((; states = empty(states)), "Net"))
 
-    # Other policies keep trapezoidal integration, now including accepted substates.
+    # Other protocols keep trapezoidal integration, now including accepted substates.
     for state in [expanded.states; first_report[:substates][end]]
         controller = state[:Control][:Controller]
         state[:Control][:Controller] =
-            BattMo.FunctionController(controller.target, controller.time, controller.target_is_voltage)
+            constant_current_controller(controller.target, controller.time, controller.target_is_voltage)
     end
     @test BattMo.compute_capacity((; states), "Cumulative") ≈
         [0.0, 7.25, 10.75] ./ hour atol = 1.0e-12 rtol = 0
@@ -89,7 +112,8 @@ end
 @testset "Input current preserves timestep charge" begin
     times = [0.0, 2.0, 6.0, 10.0]
     currents = [-8.0, -8.0, -2.0, 0.0]
-    policy = BattMo.InputCurrentPolicy(times, currents, 3.0, 4.2)
+    protocol = current_series_protocol(times, currents)
+    step = only(protocol.steps)
     expected_charge = BattMo.trapz(times, currents)
 
     # Coarse timesteps and adaptive substeps must deliver the same prescribed charge.
@@ -98,12 +122,13 @@ end
         for index in 2:length(partition)
             start_time = partition[index - 1]
             end_time = partition[index]
-            state0 = (Controller = BattMo.InputCurrentController(0.0, start_time, false),)
+            state0 = (Controller = test_controller(protocol, 0.0, start_time, false), ElectricPotential = [3.7], Current = [0.0])
             state = (
-                Controller = BattMo.InputCurrentController(0.0, start_time, false),
+                Controller = test_controller(protocol, 0.0, start_time, false),
                 ElectricPotential = [3.7],
+                Current = [0.0],
             )
-            BattMo.update_controller!(state, state0, policy, end_time - start_time)
+            BattMo.update_controller!(state, state0, protocol, end_time - start_time)
             @test !state.Controller.target_is_voltage
             @test state.Controller.time ≈ end_time atol = 1.0e-12 rtol = 0
             applied_charge += state.Controller.target * (end_time - start_time)
@@ -113,26 +138,27 @@ end
 
     # An interval crossing several knots integrates the original linear profile.
     interior_times = [1.0, 2.0, 6.0, 9.0]
-    interior_currents = policy.current_function.(interior_times)
-    @test BattMo.average_input_current(policy, 1.0, 9.0) * 8.0 ≈
+    interior_currents = step.current_function.(interior_times)
+    @test BattMo.average_series_current(step, 1.0, 9.0) * 8.0 ≈
         BattMo.trapz(interior_times, interior_currents) atol = 1.0e-12 rtol = 1.0e-12
 
     # Outside the recorded interval the instantaneous interpolation remains capped.
-    @test BattMo.average_input_current(policy, -2.0, 12.0) * 14.0 ≈
+    @test BattMo.average_series_current(step, -2.0, 12.0) * 14.0 ≈
         expected_charge - 16.0 atol = 1.0e-12 rtol = 1.0e-12
-    @test BattMo.average_input_current(policy, 6.0, 6.0) ≈ -2.0 atol = 1.0e-12 rtol = 0
-    @test policy.current_function(4.0) ≈ -5.0 atol = 1.0e-12 rtol = 0
+    @test BattMo.average_series_current(step, 6.0, 6.0) ≈ -2.0 atol = 1.0e-12 rtol = 0
+    @test step.current_function(4.0) ≈ -5.0 atol = 1.0e-12 rtol = 0
 end
 
 @testset "Input current voltage limits use timestep average" begin
     function controller_target(currents, voltage; previous_voltage_control = false)
-        policy = BattMo.InputCurrentPolicy([0.0, 10.0], currents, 3.0, 4.2)
-        state0 = (Controller = BattMo.InputCurrentController(0.0, 0.0, previous_voltage_control),)
+        protocol = current_series_protocol([0.0, 10.0], currents)
+        state0 = (Controller = test_controller(protocol, 0.0, 0.0, previous_voltage_control), ElectricPotential = [voltage], Current = [0.0])
         state = (
-            Controller = BattMo.InputCurrentController(0.0, 0.0, false),
+            Controller = test_controller(protocol, 0.0, 0.0, false),
             ElectricPotential = [voltage],
+            Current = [0.0],
         )
-        BattMo.update_controller!(state, state0, policy, 10.0)
+        BattMo.update_controller!(state, state0, protocol, 10.0)
         return state.Controller
     end
 

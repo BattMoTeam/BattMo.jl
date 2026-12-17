@@ -215,7 +215,7 @@ function compute_cell_mass(params::CellParameters; print_breakdown::Bool = false
 
     end
 
-    return total_cell_mass
+    return masses["total_cell_mass"]
 end
 
 function compute_cell_mass_composition(params::CellParameters)

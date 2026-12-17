@@ -23,7 +23,8 @@ using Test
 
     Cc = map(x -> x[:Control][:Current][1], jutul_states)
     Voltage = map(x -> x[:Control][:ElectricPotential][1], jutul_states)
-    @test length(jutul_states) == 137
+    # The last state ends the discharge at the lower voltage limit, see ExperimentEnd
+    @test length(jutul_states) == 138
     @test Cc[2] ≈ 0.03316973899191637 atol = 1.0e-2
     for i in 3:length(Cc)
         @test Cc[i] ≈ 0.0777484732354029 atol = 1.0e-2

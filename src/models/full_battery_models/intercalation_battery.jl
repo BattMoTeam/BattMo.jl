@@ -243,192 +243,17 @@ function setup_submodels(model::IntercalationBattery, input, grids, couplings; g
 
 end
 
-function get_sequence_rate_capacity(cycling_protocol, default_capacity, con)
-    if haskey(cycling_protocol, "RateCapacity")
-        return cycling_protocol["RateCapacity"] * con.hour
-    else
-        return default_capacity
-    end
-end
-
 function setup_control_model(input, model_neam, model_peam; T = Float64)
 
-    cycling_protocol = input.cycling_protocol
-    model_settings = input.model_settings
+    # The capacity is computed from the electrode models, so that it is also available for geometries where the
+    # electrode area is computed from the grid, and so that its dependency on the parameters is kept in AD/adjoints.
+    capacity = min(computeElectrodeCapacity(model_neam, :NegativeElectrodeActiveMaterial), computeElectrodeCapacity(model_peam, :PositiveElectrodeActiveMaterial)) / 3600
 
-    use_ramp_up = haskey(model_settings, "RampUp")
+    # All cycling protocols are converted to generic control steps, see input/control_steps/protocol_conversion.jl
+    protocol = ControlProtocol(input.cycling_protocol, input; capacity = capacity, T = T)
 
-    protocol = cycling_protocol["Protocol"]
-
-    cap = min(computeElectrodeCapacity(model_neam, :NegativeElectrodeActiveMaterial), computeElectrodeCapacity(model_peam, :PositiveElectrodeActiveMaterial))
-    con = Constants()
-
-    if protocol == "CC"
-
-        initial_control = cycling_protocol["InitialControl"]
-
-        number_of_cycles = cycling_protocol["TotalNumberOfCycles"]
-
-        DRate = get(cycling_protocol, "DRate", 0.0)
-        CRate = get(cycling_protocol, "CRate", 0.0)
-
-        # Capacity goes into actual realized rates, so check the type for AD/promotion
-        T_i = promote_type(typeof(DRate), typeof(CRate), typeof(cap), T)
-
-        policy = CCPolicy(
-            number_of_cycles,
-            initial_control,
-            cycling_protocol["LowerVoltageLimit"],
-            cycling_protocol["UpperVoltageLimit"],
-            use_ramp_up,
-            T = T_i,
-        )
-
-
-    elseif protocol == "CCCV"
-
-        cv_current_cutoff = get(cycling_protocol, "CVCurrentCutoff", missing)
-        if isnothing(cv_current_cutoff)
-            cv_current_cutoff = missing
-        end
-
-        policy = CyclingCVPolicy(
-            cycling_protocol["LowerVoltageLimit"],
-            cycling_protocol["UpperVoltageLimit"],
-            cycling_protocol["CurrentChangeLimit"],
-            cycling_protocol["VoltageChangeLimit"],
-            cycling_protocol["InitialControl"],
-            cycling_protocol["TotalNumberOfCycles"];
-            use_ramp_up = use_ramp_up,
-            cv_current_cutoff = cv_current_cutoff,
-        )
-
-    elseif protocol == "Function"
-
-        function_name = cycling_protocol["FunctionName"]
-        file_path = get(cycling_protocol, "FilePath", nothing)
-
-        policy = FunctionPolicy(function_name; file_path)
-
-    elseif protocol == "InputCurrentSeries"
-
-        times = cycling_protocol["Times"]
-        currents = cycling_protocol["Currents"]
-        lower_v = cycling_protocol["LowerVoltageLimit"]
-        upper_v = cycling_protocol["UpperVoltageLimit"]
-
-        policy = InputCurrentPolicy(times, currents, lower_v, upper_v)
-
-    elseif protocol == "Rest"
-
-        policy = RestPolicy(cycling_protocol["Duration"])
-
-    elseif protocol == "Sequence"
-
-        cap = get_sequence_rate_capacity(cycling_protocol, cap, con)
-        steps = AbstractSequenceStep[]
-        ImaxDischarge = zero(cap / con.hour)
-        ImaxCharge = zero(cap / con.hour)
-
-        for step in cycling_protocol["Steps"]
-            step_protocol = step["Protocol"]
-
-            if step_protocol == "CC"
-                DRate = get(step, "DRate", 0.0)
-                CRate = get(step, "CRate", 0.0)
-                Idis = (cap / con.hour) * DRate
-                Ichg = (cap / con.hour) * CRate
-                ImaxDischarge = max(ImaxDischarge, Idis)
-                ImaxCharge = max(ImaxCharge, Ichg)
-
-                # An optional relative VoltageTolerance widens the band around the voltage limit in which a time step
-                # may end the step; near an empty or full electrode the default band can be too narrow to land in.
-                tolerance = get(step, "VoltageTolerance", nothing)
-                tolerances = isnothing(tolerance) ? (;) : (; tolerances = Dict("discharging" => tolerance, "charging" => tolerance))
-                step_policy = CCPolicy(
-                    get(step, "TotalNumberOfCycles", 0),
-                    step["InitialControl"],
-                    step["LowerVoltageLimit"],
-                    step["UpperVoltageLimit"],
-                    use_ramp_up;
-                    ImaxDischarge = Idis,
-                    ImaxCharge = Ichg,
-                    T = promote_type(typeof(Idis), typeof(Ichg), typeof(step["LowerVoltageLimit"]), typeof(step["UpperVoltageLimit"])),
-                    tolerances...,
-                )
-                if use_ramp_up
-                    Imax = step["InitialControl"] == "charging" ? Ichg : Idis
-                    tup = Float64(input.simulation_settings["RampUpTime"])
-                    step_policy.current_function = time -> currentFun(time, Imax, tup)
-                end
-                # An optional duration ends the step at a fixed time. With ramp-up, part of the charge passes at the
-                # start of the next step, as the current ramps from the CC value.
-                push!(steps, PolicyStep(step_policy; duration = get(step, "Duration", nothing)))
-
-            elseif step_protocol == "CCCV"
-                # A charge-only step (EndAfterConstantVoltage) never discharges, so it needs no DRate.
-                end_after_cv = get(step, "EndAfterConstantVoltage", false)
-                DRate = get(step, "DRate", 0.0)
-                if !end_after_cv && !(DRate > 0)
-                    error("A CCCV sequence step needs a positive DRate, unless it ends after its constant-voltage phase (EndAfterConstantVoltage).")
-                end
-                CRate = step["CRate"]
-                Idis = (cap / con.hour) * DRate
-                Ichg = (cap / con.hour) * CRate
-                ImaxDischarge = max(ImaxDischarge, Idis)
-                ImaxCharge = max(ImaxCharge, Ichg)
-
-                cv_current_cutoff = get(step, "CVCurrentCutoff", missing)
-                if isnothing(cv_current_cutoff)
-                    cv_current_cutoff = missing
-                end
-
-                step_policy = CyclingCVPolicy(
-                    step["LowerVoltageLimit"],
-                    step["UpperVoltageLimit"],
-                    step["CurrentChangeLimit"],
-                    step["VoltageChangeLimit"],
-                    step["InitialControl"],
-                    get(step, "TotalNumberOfCycles", 1);
-                    ImaxDischarge = Idis,
-                    ImaxCharge = Ichg,
-                    use_ramp_up = use_ramp_up,
-                    rampup_time = use_ramp_up ? Float64(input.simulation_settings["RampUpTime"]) : zero(Idis),
-                    cv_current_cutoff = cv_current_cutoff,
-                )
-                if use_ramp_up
-                    Imax = step["InitialControl"] == "charging" ? Ichg : Idis
-                    tup = Float64(input.simulation_settings["RampUpTime"])
-                    step_policy.current_function = time -> currentFun(time, Imax, tup)
-                end
-                # Optionally, the step ends when the current of its CV phase reaches the cutoff (a charge only).
-                if end_after_cv && ismissing(cv_current_cutoff)
-                    error("A CCCV sequence step with EndAfterConstantVoltage needs a CVCurrentCutoff.")
-                end
-                if end_after_cv && step["InitialControl"] != "charging"
-                    error("A CCCV sequence step with EndAfterConstantVoltage must have InitialControl charging.")
-                end
-                push!(steps, PolicyStep(step_policy; duration = get(step, "Duration", nothing), end_after_cv))
-
-            elseif step_protocol == "Rest"
-                push!(steps, PolicyStep(RestPolicy(step["Duration"])))
-
-            else
-                error("Sequence step protocol $step_protocol not recognized.")
-            end
-        end
-
-        rampup_time = use_ramp_up ? Float64(input.simulation_settings["RampUpTime"]) : zero(ImaxDischarge)
-        policy = SequencePolicy(steps, ImaxDischarge, ImaxCharge, use_ramp_up, rampup_time)
-
-    else
-
-        error("controlPolicy not recognized.")
-
-    end
-
-    sys_control = CurrentAndVoltageSystem(policy)
-    domain_control = CurrentAndVoltageDomain()
+    sys_control = ExternalCircuitSystem(protocol)
+    domain_control = ExternalCircuitDomain()
     model_control = SimulationModel(domain_control, sys_control)
 
     return model_control
@@ -895,96 +720,17 @@ function set_parameters(
     # Control #
     ###########
 
-    prm_control = Dict{Symbol, Any}()
-
-    protocol = cycling_protocol["Protocol"]
-
-    if protocol == "CC"
-        if cycling_protocol["TotalNumberOfCycles"] == 0
-            if cycling_protocol["InitialControl"] == "discharging"
-
-                cap = computeCellCapacity(multimodel)
-                con = Constants()
-
-                DRate = cycling_protocol["DRate"]
-
-                prm_control[:ImaxDischarge] = (cap / con.hour) * DRate
-
-
-                parameters[:Control] = setup_parameters(multimodel[:Control], prm_control)
-            else
-                cap = computeCellCapacity(multimodel)
-                con = Constants()
-
-                CRate = cycling_protocol["CRate"]
-
-                prm_control[:ImaxCharge] = (cap / con.hour) * CRate
-
-                parameters[:Control] = setup_parameters(multimodel[:Control], prm_control)
-            end
-
-        else
-
-            cap = computeCellCapacity(multimodel)
-            con = Constants()
-
-            DRate = cycling_protocol["DRate"]
-            CRate = cycling_protocol["CRate"]
-            prm_control[:ImaxDischarge] = (cap / con.hour) * DRate
-            prm_control[:ImaxCharge] = (cap / con.hour) * CRate
-
-            parameters[:Control] = setup_parameters(multimodel[:Control], prm_control)
-        end
-
-
-    elseif protocol == "Function"
-        cap = computeCellCapacity(multimodel)
-        con = Constants()
-        parameters[:Control] = setup_parameters(multimodel[:Control])
-
-    elseif protocol == "CCCV"
-
-        cap = computeCellCapacity(multimodel)
-        con = Constants()
-
-        DRate = cycling_protocol["DRate"]
-        CRate = cycling_protocol["CRate"]
-        prm_control[:ImaxDischarge] = (cap / con.hour) * DRate
-        prm_control[:ImaxCharge] = (cap / con.hour) * CRate
-
-        parameters[:Control] = setup_parameters(multimodel[:Control], prm_control)
-
-    elseif protocol == "InputCurrentSeries"
-
-        parameters[:Control] = setup_parameters(multimodel[:Control])
-
-    elseif protocol == "Rest"
-
-        parameters[:Control] = setup_parameters(multimodel[:Control])
-
-    elseif protocol == "Sequence"
-
-        con = Constants()
-        cap = get_sequence_rate_capacity(cycling_protocol, computeCellCapacity(multimodel), con)
-
-        ImaxDischarge = 0.0
-        ImaxCharge = 0.0
-
-        for step in cycling_protocol["Steps"]
-            if step["Protocol"] == "CC" || step["Protocol"] == "CCCV"
-                ImaxDischarge = max(ImaxDischarge, (cap / con.hour) * get(step, "DRate", 0.0))
-                ImaxCharge = max(ImaxCharge, (cap / con.hour) * get(step, "CRate", 0.0))
-            end
-        end
-
-        prm_control[:ImaxDischarge] = ImaxDischarge
-        prm_control[:ImaxCharge] = ImaxCharge
-
-        parameters[:Control] = setup_parameters(multimodel[:Control], prm_control)
-
+    # The capacity of the cell (in Ah) is a parameter of the control model, used for the control steps given as
+    # C-rates. It is computed from the model so that its dependency on the cell parameters is kept in the adjoints. A
+    # given "Capacity" (or "RateCapacity" for the "Sequence" protocol) takes precedence, as in ControlProtocol.
+    if haskey(cycling_protocol, "Capacity")
+        capacity = cycling_protocol["Capacity"]
+    elseif haskey(cycling_protocol, "RateCapacity")
+        capacity = cycling_protocol["RateCapacity"]
     else
-        error("control policy $controlPolicy not recognized")
+        capacity = computeCellCapacity(multimodel) / 3600
     end
+    parameters[:Control] = setup_parameters(multimodel[:Control], Dict{Symbol, Any}(:Capacity => capacity))
 
     return parameters
 
@@ -1221,22 +967,21 @@ function setup_initial_state(input, model::IntercalationBattery)
         # previous run and must not precede the reset clock in the new initial state.
         pop!(state, :substates, nothing)
 
-        # Restart the protocol clock. Input-current continuation also needs the
-        # previous CC/CV mode because voltage-limit hysteresis depends on it, so only
-        # its time is reset. Other controllers restart from the protocol's fresh
-        # controller, which also covers controllers whose fields cannot be zeroed.
+        # Reset the controller to the start of the cycling protocol of this model. When an input current series
+        # continues a previous one, the voltage control at the voltage limits is kept, since its hysteresis depends on
+        # it (see update_control_target! for CurrentSeriesStep): only the protocol clock restarts.
         if haskey(state, :Control)
             ctrl = state[:Control]
-            controller = get(ctrl, :Controller, nothing)
-            if controller isa InputCurrentController
-                controller.time = zero(controller.time)
-                ctrl[:Current] = [getInitCurrent(model.multimodel[:Control])]
-            else
-                fresh_input = merge(input, (; initial_state = nothing))
-                fresh_state = setup_initial_state(fresh_input, model)
-                ctrl[:Controller] = deepcopy(fresh_state[:Control][:Controller])
-                ctrl[:Current] = deepcopy(fresh_state[:Control][:Current])
+            protocol = model.multimodel[:Control].system.protocol
+            if haskey(ctrl, :Controller)
+                previous_controller = ctrl[:Controller]
+                controller = initial_controller(protocol)
+                if previous_controller isa ExternalCircuitController && previous_controller.step isa CurrentSeriesStep && controller.step isa CurrentSeriesStep
+                    controller.target_is_voltage = previous_controller.target_is_voltage
+                end
+                ctrl[:Controller] = controller
             end
+            ctrl[:Current] = [initial_current(model.multimodel[:Control])]
         end
 
         # Ordinary output omits secondary fields needed by the simulator. Allocate
@@ -1345,7 +1090,7 @@ function setup_initial_state(input, model::IntercalationBattery)
 
     init = Dict()
     init[:ElectricPotential] = posOCP - negOCP
-    init[:Current] = getInitCurrent(multimodel[:Control])
+    init[:Current] = initial_current(multimodel[:Control])
 
     initState[:Control] = init
 

@@ -41,6 +41,9 @@ function generate_empty_parameter_set_from_schema(schema::Dict)
                 end
                 # Case B: Check if "oneOf" exists, handle multiple possible types
             elseif haskey(value, "oneOf")
+                # Function-type parameters (e.g. OpenCircuitPotential) get a oneOf schema; only
+                # include them when the model requires them, as for the other cases.
+                key in required || continue
                 possible_types = value["oneOf"]
                 for possible_value in possible_types
                     if haskey(possible_value, "type")

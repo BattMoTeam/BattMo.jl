@@ -481,12 +481,12 @@ function export_calibration_parameters(
         empty = equilibrium_stoichiometries_at_charge(eqc, eqc.charge[soc0_sample], x_calibrated)
         return Dict(
             electrode => Dict(
-                "ActiveMaterial" => Dict(
-                    "StoichiometricCoefficientAtSOC100" => clamp(getproperty(full, key), 0.0, 1.0),
-                    "StoichiometricCoefficientAtSOC0" => clamp(getproperty(empty, key), 0.0, 1.0),
-                    "MaximumConcentration" => x_calibrated[index],
-                ),
-            ) for (electrode, key, index) in (("NegativeElectrode", :negative, 2), ("PositiveElectrode", :positive, 4))
+                    "ActiveMaterial" => Dict(
+                        "StoichiometricCoefficientAtSOC100" => clamp(getproperty(full, key), 0.0, 1.0),
+                        "StoichiometricCoefficientAtSOC0" => clamp(getproperty(empty, key), 0.0, 1.0),
+                        "MaximumConcentration" => x_calibrated[index],
+                    ),
+                ) for (electrode, key, index) in (("NegativeElectrode", :negative, 2), ("PositiveElectrode", :positive, 4))
         )
     end
 

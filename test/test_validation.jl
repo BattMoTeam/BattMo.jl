@@ -83,7 +83,8 @@ end
     @test config[:max_timestep] == 0.5
     @test config[:max_residual] == 1.0e10
 
-    # Objects given as keywords replace the named relaxation and time-step selectors.
+    # Objects given as keywords replace the named relaxation and time-step selectors. The selectors of the control
+    # steps are added after them, see time_stepping.jl.
     relaxation = BattMo.SimpleRelaxation()
     timestep_selectors = [BattMo.TimestepSelector()]
     config = BattMo.solver_configuration(
@@ -92,7 +93,10 @@ end
     )
     @test config[:min_timestep] == 2.0e-3
     @test config[:relaxation] === relaxation
-    @test config[:timestep_selectors] == timestep_selectors
+    @test config[:timestep_selectors][1:length(timestep_selectors)] == timestep_selectors
+    @test any(sel -> sel isa BattMo.ControlStepTimestepSelector, config[:timestep_selectors])
+    # The keyword selectors are not modified
+    @test length(timestep_selectors) == 1
 end
 
 @testset "inputs iterate over their entries" begin

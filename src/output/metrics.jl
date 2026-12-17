@@ -114,7 +114,7 @@ Return cumulative throughput (`"Cumulative"`) or net charging capacity (`"Net"`)
 For `InputCurrentSeries`, stored currents represent solver intervals, so use endpoint
 integration from the protocol's zero time. The first interval is included even when
 the initial state is omitted; an included initial state contributes zero capacity.
-Other controller policies retain trapezoidal integration between the stored states.
+Other protocols retain trapezoidal integration between the stored states.
 Adaptive substates contribute to the integral; returned values remain on the original
 report grid.
 """
@@ -135,8 +135,9 @@ function compute_capacity(jutul_output::NamedTuple, type)
         error("The type $type is not recognized. The following types are accepted: Cumulative, Net")
     end
 
-    if !isempty(states) && first(states)[:Control][:Controller] isa InputCurrentController
-        # Input-current protocols reset controller time to zero, including reused initial states.
+    if !isempty(states) && first(states)[:Control][:Controller].step isa CurrentSeriesStep
+        # The protocol starts with a current series (see CurrentSeriesStep), whose current is constant over each time
+        # step. The controller time starts at zero, also for reused initial states.
         intervals = [first(t); diff(t)]
         capacity_array = cumsum(intervals .* I) ./ Jutul.si_unit("hour")
         return capacity_array[expanded.report_indices]
@@ -166,7 +167,7 @@ function compute_discharge_capacity(jutul_output::NamedTuple; cycle_number = not
     states = jutul_output[:states]
     state_end = states[end]
 
-    if hasproperty(state_end[:Control][:Controller], :numberOfCycles) && state_end[:Control][:Controller].numberOfCycles > 0
+    if state_end[:Control][:Controller].cycle_count > 0
         if isnothing(cycle_number)
 
             error(
@@ -184,7 +185,7 @@ end
 
 # Helper function to get valid (non-singleton) cycle numbers
 function get_valid_cycles(states)
-    cycle_array = [state[:Control][:Controller].numberOfCycles for state in states]
+    cycle_array = [state[:Control][:Controller].cycle_count for state in states]
     cycle_counts = Dict{Int, Int}()
 
     for cycle in cycle_array
@@ -196,42 +197,52 @@ function get_valid_cycles(states)
     return valid_cycles, cycle_array
 end
 
-# Updated discharge capacity function
+"""
+    integrate_control_intervals(states, direction; cycle_number = nothing)
+
+Integrate the transferred charge (A·s) and energy (J) over the time intervals in which the cell is discharging
+(`direction = :discharge`, positive current) or charging (`direction = :charge`, negative current).
+
+The interval between states `k - 1` and `k` belongs to state `k`: its current and its cycle index are those of state `k`,
+which is the current applied over that time step. The first state's interval starts at the controller's zero time (an
+included initial state at time zero contributes nothing). Intervals are classified one by one, so rests, holds and sign
+changes between the selected intervals do not contribute. If `cycle_number` is given, only intervals belonging to that
+cycle are included.
+"""
+function integrate_control_intervals(states, direction::Symbol; cycle_number = nothing)
+    direction in (:discharge, :charge) || error("direction must be :discharge or :charge, not $direction")
+    sgn = direction == :discharge ? 1.0 : -1.0
+    tol = 1.0e-7
+
+    charge = 0.0
+    energy = 0.0
+    for k in eachindex(states)
+        ctrl = states[k][:Control]
+        if !isnothing(cycle_number) && ctrl[:Controller].cycle_count != cycle_number
+            continue
+        end
+        I = sgn * ctrl[:Current][1]
+        if I > tol
+            prev = k == firstindex(states) ? nothing : states[k - 1][:Control]
+            t_prev = isnothing(prev) ? 0.0 : prev[:Controller].time
+            E_prev = isnothing(prev) ? ctrl[:ElectricPotential][1] : prev[:ElectricPotential][1]
+            dt = ctrl[:Controller].time - t_prev
+            E = (ctrl[:ElectricPotential][1] + E_prev) / 2
+            charge += I * dt
+            energy += E * I * dt
+        end
+    end
+    return (; charge, energy)
+end
+
 function compute_discharge_capacity(states; cycle_number = nothing)
-    t = [state[:Control][:Controller].time for state in states]
-    I = [state[:Control][:Current][1] for state in states]
-
-    valid_cycles, cycle_array = get_valid_cycles(states)
-
     if !isnothing(cycle_number)
+        valid_cycles, _ = get_valid_cycles(states)
         if cycle_number ∉ valid_cycles
             return 0.0  # Skip singleton cycle
         end
-
-        cycle_index = findall(x -> x == cycle_number, cycle_array)
-
-        I_cycle = I[cycle_index]
-        t_cycle = t[cycle_index]
-
-        discharge_index = findall(x -> x > 0.0000001, I_cycle)  # Assuming discharge = I > 0
-        if length(discharge_index) < 2
-            return 0.0  # Not enough points to compute
-        end
-
-        I_discharge = I_cycle[discharge_index]
-        t_discharge = t_cycle[discharge_index]
-
-        diff_t = diff(t_discharge)
-        I_mid = abs.(I_discharge[2:end])  # Align with Δt
-
-        capacity = sum(diff_t .* I_mid) / 3600  # Convert to Ah
-    else
-        diff_t = diff(t)
-        I_mid = abs.(I[2:end])
-        capacity = sum(diff_t .* I_mid) / 3600
     end
-
-    return capacity
+    return integrate_control_intervals(states, :discharge; cycle_number).charge / 3600  # Convert A·s to Ah
 end
 
 function compute_charge_capacity(output::SimulationOutput; cycle_number = nothing)
@@ -242,7 +253,7 @@ end
 function compute_charge_capacity(jutul_output::NamedTuple; cycle_number = nothing)
     states = jutul_output[:states]
 
-    if hasproperty(states[end][:Control][:Controller], :numberOfCycles) && states[end][:Control][:Controller].numberOfCycles > 0
+    if states[end][:Control][:Controller].cycle_count > 0
         if isnothing(cycle_number)
 
             error(
@@ -260,38 +271,7 @@ function compute_charge_capacity(jutul_output::NamedTuple; cycle_number = nothin
 end
 
 function compute_charge_capacity(states; cycle_number = nothing)
-
-    t = [state[:Control][:Controller].time for state in states]
-    I = [state[:Control][:Current][1] for state in states]
-
-    if !isnothing(cycle_number)
-        cycle_array = [state[:Control][:Controller].numberOfCycles for state in states]
-
-        total_number_of_cycles = states[end][:Control][:Controller].numberOfCycles
-
-        cycle_index = findall(x -> x == cycle_number, cycle_array)
-
-        I_cycle = I[cycle_index]
-        t_cycle = t[cycle_index]
-
-        charge_index = findall(x -> x < -0.0000001, I_cycle)
-        if length(charge_index) < 2
-            return 0.0  # Not enough points to compute
-        end
-
-        I_charge = I_cycle[charge_index]
-        t_charge = t_cycle[charge_index]
-
-        diff_t = diff(t_charge)
-        I_mid = abs.(I_charge[2:end])  # Align with Δt
-
-        capacity = sum(diff_t .* I_mid) / 3600  # Convert to Ah
-    else
-        diff_t = diff(t)
-        I_mid = abs.(I[2:end])
-        capacity = sum(diff_t .* I_mid) / 3600
-    end
-    return capacity
+    return integrate_control_intervals(states, :charge; cycle_number).charge / 3600  # Convert A·s to Ah
 end
 
 function compute_round_trip_efficiency(output::SimulationOutput; cycle_number = nothing)
@@ -300,11 +280,11 @@ end
 
 function compute_round_trip_efficiency(jutul_output::NamedTuple; cycle_number = nothing)
     states = jutul_output[:states]
-    if hasproperty(states[end][:Control][:Controller], :numberOfCycles) && states[end][:Control][:Controller].numberOfCycles > 0
+    if states[end][:Control][:Controller].cycle_count > 0
         if isnothing(cycle_number)
 
             error(
-                """Your states contain data for multiple cycles. Please provide the cycle number from which you'd like to compute the capacity:
+                """Your states contain data for multiple cycles. Please provide the cycle number from which you'd like to compute the round trip efficiency:
 
                 				compute_round_trip_efficiency(output; cycle_number = 1)
 
@@ -314,7 +294,23 @@ function compute_round_trip_efficiency(jutul_output::NamedTuple; cycle_number = 
         end
     end
 
-    return computeEnergyEfficiency(states; cycle_number = cycle_number)
+    return compute_round_trip_efficiency(states; cycle_number = cycle_number)
+end
+
+"""
+    compute_round_trip_efficiency(states; cycle_number = nothing)
+
+Return the discharge energy divided by the charge energy, in %, over the whole simulation or over the cycle
+`cycle_number`. Returns `NaN` when there is no charge energy (for example a discharge-only protocol), since the efficiency
+is then undefined.
+"""
+function compute_round_trip_efficiency(states; cycle_number = nothing)
+    energy_discharge = integrate_control_intervals(states, :discharge; cycle_number).energy
+    energy_charge = integrate_control_intervals(states, :charge; cycle_number).energy
+    if energy_charge <= 0
+        return NaN
+    end
+    return 100 * energy_discharge / energy_charge
 end
 
 function compute_discharge_energy(output::SimulationOutput; cycle_number = nothing)
@@ -324,7 +320,7 @@ end
 function compute_discharge_energy(jutul_output::NamedTuple; cycle_number = nothing)
     states = jutul_output[:states]
 
-    if hasproperty(states[end][:Control][:Controller], :numberOfCycles) && states[end][:Control][:Controller].numberOfCycles > 0
+    if states[end][:Control][:Controller].cycle_count > 0
         if isnothing(cycle_number)
 
             error(
@@ -342,46 +338,7 @@ function compute_discharge_energy(jutul_output::NamedTuple; cycle_number = nothi
 end
 
 function compute_discharge_energy(states; cycle_number = nothing)
-    # Only take discharge curves
-    t = [state[:Control][:Controller].time for state in states]
-    E = [state[:Control][:ElectricPotential][1] for state in states]
-    I = [state[:Control][:Current][1] for state in states]
-
-    if !isnothing(cycle_number)
-        cycle_array = [state[:Control][:Controller].numberOfCycles for state in states]
-
-        total_number_of_cycles = states[end][:Control][:Controller].numberOfCycles
-
-        cycle_index = findall(x -> x == cycle_number, cycle_array)
-
-        I_cycle = I[cycle_index]
-        t_cycle = t[cycle_index]
-        E_cycle = E[cycle_index]
-
-        discharge_index = findall(x -> x > 0.0000001, I_cycle)
-        I_discharge = I_cycle[discharge_index]
-        t_discharge = t_cycle[discharge_index]
-        E_discharge = E_cycle[discharge_index]
-
-        dt = diff(t_discharge)
-
-        Emid = (E_discharge[2:end] + E_discharge[1:(end - 1)]) ./ 2
-        Imid = (I_discharge[2:end] + I_discharge[1:(end - 1)]) ./ 2
-
-        energy = sum(Emid .* Imid .* dt)
-
-    else
-        dt = diff(t)
-
-        Emid = (E[2:end] + E[1:(end - 1)]) ./ 2
-        Imid = (I[2:end] + I[1:(end - 1)]) ./ 2
-
-        energy = sum(Emid .* Imid .* dt)
-
-    end
-
-    return energy
-
+    return integrate_control_intervals(states, :discharge; cycle_number).energy / 3600  # Convert J to Wh
 end
 
 
@@ -392,13 +349,13 @@ end
 function compute_charge_energy(jutul_output::NamedTuple; cycle_number = nothing)
     states = jutul_output[:states]
 
-    if hasproperty(states[end][:Control][:Controller], :numberOfCycles) && states[end][:Control][:Controller].numberOfCycles > 0
+    if states[end][:Control][:Controller].cycle_count > 0
         if isnothing(cycle_number)
 
             error(
-                """Your states contain data for multiple cycles. Please provide the cycle number from which you'd like to compute the capacity:
+                """Your states contain data for multiple cycles. Please provide the cycle number from which you'd like to compute the energy:
 
-                				compute_discharge_energy(output; cycle_number = 1)
+                				compute_charge_energy(output; cycle_number = 1)
 
                 """
             )
@@ -410,44 +367,5 @@ function compute_charge_energy(jutul_output::NamedTuple; cycle_number = nothing)
 end
 
 function compute_charge_energy(states; cycle_number = nothing)
-    # Only take discharge curves
-    t = [state[:Control][:Controller].time for state in states]
-    E = [state[:Control][:ElectricPotential][1] for state in states]
-    I = [state[:Control][:Current][1] for state in states]
-
-    if !isnothing(cycle_number)
-        cycle_array = [state[:Control][:Controller].numberOfCycles for state in states]
-
-        total_number_of_cycles = states[end][:Control][:Controller].numberOfCycles
-
-        cycle_index = findall(x -> x == cycle_number, cycle_array)
-
-        I_cycle = I[cycle_index]
-        t_cycle = t[cycle_index]
-        E_cycle = E[cycle_index]
-
-        charge_index = findall(x -> x < -0.0000001, I_cycle)
-        I_charge = I_cycle[charge_index]
-        t_charge = t_cycle[charge_index]
-        E_charge = E_cycle[charge_index]
-
-        dt = diff(t_charge)
-
-        Emid = (E_charge[2:end] + E_charge[1:(end - 1)]) ./ 2
-        Imid = (I_charge[2:end] + I_charge[1:(end - 1)]) ./ 2
-
-        energy = sum(Emid .* abs.(Imid) .* dt)
-
-    else
-        dt = diff(t)
-
-        Emid = (E[2:end] + E[1:(end - 1)]) ./ 2
-        Imid = (I[2:end] + I[1:(end - 1)]) ./ 2
-
-        energy = sum(Emid .* abs.(Imid) .* dt)
-
-    end
-
-    return energy
-
+    return integrate_control_intervals(states, :charge; cycle_number).energy / 3600  # Convert J to Wh
 end

@@ -2,94 +2,9 @@ export Simulation
 export solve
 export setup_config
 
-struct ControlRampTimestepSelector <: Jutul.AbstractTimestepSelector
-    timestep::Float64
-end
-
-Jutul.pick_first_timestep(::ControlRampTimestepSelector, sim, config, dT, forces) = Inf
-Jutul.pick_cut_timestep(::ControlRampTimestepSelector, sim, config, dt, dT, forces, reports, cut_count) = dt
-Jutul.valid_timestep(::ControlRampTimestepSelector, dt) = dt
-
-"""Controller of the battery simulated by `sim`, as evaluated (see `control_states`)."""
-function simulator_controller(sim)
-    state, _ = control_states(get_simulator_storage(sim), get_simulator_model(sim))
-    return state.Controller
-end
-
-function Jutul.pick_next_timestep(sel::ControlRampTimestepSelector, sim, config, dt_prev, dT, forces, reports, current_reports, step_index, new_step)
-    controller = simulator_controller(sim)
-    if hasfield(typeof(controller), :ramp_active) && controller.ramp_active
-        remaining = controller.ramp_start_time + controller.ramp_duration - controller.time
-        if remaining > 0
-            return min(sel.timestep, remaining)
-        end
-    end
-    return dT
-end
 
 """
-    SequenceStepTimestepSelector(policy)
-
-Time steps for a `SequencePolicy`. While the active step ends after a set time (a rest step, or a step with a
-duration), the time left is divided into equal steps no longer than the maximum time step of the simulator and twice
-the previous step, so that the last one ends the step on time instead of overshooting it.
-"""
-mutable struct SequenceStepTimestepSelector{P} <: Jutul.AbstractTimestepSelector
-    policy::P
-    # The last time step picked. Jutul limits how fast a time step may shrink, which would overshoot a step that a cut
-    # at a report time has left short, so valid_timestep, applied after that limit, enforces it.
-    timestep::Float64
-end
-
-SequenceStepTimestepSelector(policy) = SequenceStepTimestepSelector(policy, Inf)
-
-function Jutul.pick_first_timestep(sel::SequenceStepTimestepSelector, sim, config, dT, forces)
-    return sel.timestep = sequence_step_timestep(sel, sim, config[:max_timestep])
-end
-
-Jutul.pick_cut_timestep(::SequenceStepTimestepSelector, sim, config, dt, dT, forces, reports, cut_count) = dt
-Jutul.valid_timestep(sel::SequenceStepTimestepSelector, dt) = min(dt, sel.timestep)
-
-function Jutul.pick_next_timestep(sel::SequenceStepTimestepSelector, sim, config, dt_prev, dT, forces, reports, current_reports, step_index, new_step)
-    return sel.timestep = sequence_step_timestep(sel, sim, min(config[:max_timestep], 2 * dt_prev))
-end
-
-function sequence_step_timestep(sel::SequenceStepTimestepSelector, sim, longest)
-    controller = simulator_controller(sim)
-    sequence_complete(sel.policy, controller) && return Inf
-    remaining = remaining_step_time(sel.policy.steps[controller.step_index], controller)
-    if isnothing(remaining) || remaining <= SEQUENCE_STEP_TIME_TOLERANCE
-        return Inf
-    end
-    return remaining / ceil(remaining / longest)
-end
-
-"""
-    SequenceComplete(policy)
-
-Ends the simulation in the time step that ends the last step of a `SequencePolicy`. Jutul checks it after the
-controller update of each converged time step, which is where the sequence advances past its last step, so that the
-state that ends the sequence is the last one output.
-"""
-struct SequenceComplete{P} <: Jutul.AbstractTerminationCriterion
-    policy::P
-end
-
-function Jutul.timestepping_is_done(c::SequenceComplete, sim, states, substates, reports, recorder)
-    return sequence_complete(c.policy, simulator_controller(sim))
-end
-
-function control_rampup_time(policy)
-    if policy isa Union{CyclingCVPolicy, SequencePolicy}
-        return policy.rampup_time
-    else
-        return 0.0
-    end
-end
-
-
-"""
-		abstract type AbstractSimulation
+	abstract type AbstractSimulation
 
 Abstract type for Simulation structs. Subtypes of `AbstractSimulation` represent specific simulation configurations.
 """
@@ -873,19 +788,25 @@ function solver_configuration(
     if timestep_selector == "TimestepSelector"
         timesel = Jutul.AbstractTimestepSelector[TimestepSelector()]
     elseif timestep_selector == "UserDefined"
-        # Copy, since a ramp-up selector may be added below.
+        # Copy, since the control selectors are added below.
         timesel = Jutul.AbstractTimestepSelector[overwritten_settings.timestep_selectors...]
     else
         error("Timestep selector $(timestep_selector) not recognized. Only 'TimestepSelector' is currently implemented.")
     end
 
-    control_ramp_time = control_rampup_time(multimodel[:Control].system.policy)
+    # The time stepping lands on the breakpoints of the control steps, see time_stepping.jl
+    push!(timesel, ControlStepTimestepSelector())
+
+    # The time stepping lands on the limit of the last control step, see time_stepping.jl. The post-ministep hook set
+    # up below records the states that overshoot it.
+    limit_selector = ControlLimitTimestepSelector()
+    push!(timesel, limit_selector)
+
+    # The current ramp at the start of each control step is resolved with RampUpSteps time steps
+    protocol = multimodel[:Control].system.protocol
+    control_ramp_time = control_rampup_time(protocol)
     if !isnothing(rampup_steps) && rampup_steps > 0 && control_ramp_time > 0
-        ramp_dt = Float64(control_ramp_time) / rampup_steps
-        push!(timesel, ControlRampTimestepSelector(ramp_dt))
-    end
-    if multimodel[:Control].system.policy isa SequencePolicy
-        push!(timesel, SequenceStepTimestepSelector(multimodel[:Control].system.policy))
+        push!(timesel, ControlRampTimestepSelector(rampup_steps))
     end
 
     on_device = on_device_backend(get_simulator_model(sim))
@@ -936,6 +857,8 @@ function solver_configuration(
         output_substates = expand_substates_setting,
     )
 
+    # Allow the time step to drop to the ramp time step in one go. The ramp selector enforces its limit after Jutul's
+    # clamping anyway (see time_stepping.jl); this keeps Jutul's own bound consistent with it.
     if !isnothing(rampup_reference_timestep) && !isnothing(rampup_steps) && rampup_steps > 0 && control_ramp_time > 0
         ramp_dt = Float64(control_ramp_time) / rampup_steps
         ramp_decrease = ramp_dt / Float64(rampup_reference_timestep)
@@ -974,79 +897,64 @@ function solver_configuration(
         end
     end
 
-    if multimodel[:Control].system.policy isa CyclingCVPolicy || multimodel[:Control].system.policy isa CCPolicy || multimodel[:Control].system.policy isa RestPolicy || multimodel[:Control].system.policy isa SequencePolicy
-        if multimodel[:Control].system.policy isa CyclingCVPolicy
-            cfg[:tolerances][:global_convergence_check_function] = (model, storage) -> check_constraints(model, storage)
-        elseif multimodel[:Control].system.policy isa CCPolicy && multimodel[:Control].system.policy.numberOfCycles > 0
-            cfg[:tolerances][:global_convergence_check_function] = (model, storage) -> check_constraints(model, storage)
-        elseif multimodel[:Control].system.policy isa SequencePolicy
-            cfg[:tolerances][:global_convergence_check_function] = (model, storage) -> check_constraints(model, storage)
-            cfg[:termination_criterion] = SequenceComplete(multimodel[:Control].system.policy)
-        end
+    # The converged states are checked against the termination of the control steps, see check_constraints
+    cfg[:tolerances][:global_convergence_check_function] = (model, storage) -> check_constraints(model, storage)
 
-        function post_hook(done, report, sim, dt, forces, max_iter, cfg)
+    # The simulation ends with the state that ends the last control step, see ExperimentEnd
+    cfg[:termination_criterion] = ExperimentEnd()
 
+    # A converged state past the termination region of the last control step is rejected, see last_step_is_overshot
+    function control_post_hook(done, report, sim, dt, forces, max_iter, cfg)
+        if done
             m = get_simulator_model(sim)
-            control_state, _ = control_states(get_simulator_storage(sim), m)
-
-            if multimodel[:Control].system.policy isa CyclingCVPolicy
-
-                if control_state.Controller.numberOfCycles >= m[:Control].system.policy.numberOfCycles
-                    report[:stopnow] = true
-                else
-                    report[:stopnow] = false
-                end
-
-            elseif multimodel[:Control].system.policy isa CCPolicy
-
-                if multimodel[:Control].system.policy.numberOfCycles == 0
-
-                    if multimodel[:Control].system.policy.initialControl == "charging"
-
-                        if control_state.ElectricPotential[1] >= multimodel[:Control].system.policy.upperCutoffVoltage
-                            report[:stopnow] = true
-                        else
-                            report[:stopnow] = false
-                        end
-
-                    elseif multimodel[:Control].system.policy.initialControl == "discharging"
-
-                        if control_state.ElectricPotential[1] <= multimodel[:Control].system.policy.lowerCutoffVoltage
-                            report[:stopnow] = true
-
-                        else
-
-                            report[:stopnow] = false
-                        end
-                    end
-                else
-                    if control_state.Controller.numberOfCycles >= multimodel[:Control].system.policy.numberOfCycles
-                        report[:stopnow] = true
-                    else
-                        report[:stopnow] = false
-                    end
-                end
-            elseif multimodel[:Control].system.policy isa RestPolicy
-                report[:stopnow] = control_state.Controller.time >= m[:Control].system.policy.duration
+            # On a device backend, the Control model is evaluated on the host, see control_states
+            state, _ = control_states(get_simulator_storage(sim), m)
+            done = !last_step_is_overshot(m[:Control].system.protocol, state.Controller, state)
+            if !done
+                # The next time step is aimed at the limit, see ControlLimitTimestepSelector
+                record_overshoot!(limit_selector, state.Controller)
             end
-
-            return (done, report)
-
+            # Jutul sets the success of the ministep before calling the hook. A rejected ministep must not count as
+            # successful, otherwise its time step is counted without a matching state (see Jutul.expand_to_ministeps,
+            # used by the adjoint).
+            report[:success] = done
         end
+        return (done, report)
+    end
+    post_hook = control_post_hook
 
-        # Perform thermal simulation
-        if haskey(input.model_settings, "ThermalModel") && input.model_settings["ThermalModel"] == "Sequential"
+    # Perform thermal simulation. The thermal step is taken after the control check, for accepted time steps only.
+    if haskey(input.model_settings, "ThermalModel") && input.model_settings["ThermalModel"] == "Sequential"
 
-            post_hook = BattMo.setup_thermal_post_ministep_hook(model, input, post_hook; Temperature = input.cycling_protocol["InitialTemperature"])
-
+        thermal_hook = BattMo.setup_thermal_post_ministep_hook(model, input; Temperature = input.cycling_protocol["InitialTemperature"])
+        post_hook = function (done, report, sim, dt, forces, max_iter, cfg)
+            done, report = control_post_hook(done, report, sim, dt, forces, max_iter, cfg)
+            return thermal_hook(done, report, sim, dt, forces, max_iter, cfg)
         end
-
-        cfg[:post_ministep_hook] = post_hook
 
     end
 
+    cfg[:post_ministep_hook] = post_hook
+
     return cfg
 
+end
+
+
+"""
+	ExperimentEnd()
+
+Jutul termination criterion that ends the simulation with the converged state that ends the experiment (see
+experiment_has_ended). Jutul checks it after each converged time step and outputs that state as the last one, together
+with the substates of its report step.
+"""
+struct ExperimentEnd <: Jutul.AbstractTerminationCriterion end
+
+function Jutul.timestepping_is_done(::ExperimentEnd, sim, states, substates, reports, recorder)
+    model = get_simulator_model(sim)
+    # On a device backend, the Control model is evaluated on the host, see control_states
+    state, _ = control_states(get_simulator_storage(sim), model)
+    return experiment_has_ended(model[:Control].system.protocol, state.Controller, state)
 end
 
 
@@ -1213,23 +1121,7 @@ function setup_timesteps(
             con = Constants()
             totalTime = 1.1 * con.hour / rate
 
-            dt = simulation_settings["TimeStepDuration"]
-
-            if haskey(input.model_settings, "RampUp")
-                nr = simulation_settings["RampUpSteps"]
-                timesteps = compute_rampup_timesteps(totalTime, dt, nr)
-            else
-                # Set to false to use only regular dt steps for no-ramp CC.
-                use_initial_half_step = true
-                timesteps = use_initial_half_step ? [dt / 2] : Float64[]
-                remaining_time = totalTime - sum(timesteps)
-                n = Int64(floor(remaining_time / dt))
-                append!(timesteps, repeat([dt], n))
-                dt_final = totalTime - sum(timesteps)
-                if dt_final > 0
-                    push!(timesteps, dt_final)
-                end
-            end
+            timesteps = setup_uniform_timesteps(input, totalTime)
 
         else
 
@@ -1241,10 +1133,7 @@ function setup_timesteps(
 
             totalTime = ncycles * 2 * (1 * con.hour / CRate + 1 * con.hour / DRate)
 
-            dt = simulation_settings["TimeStepDuration"]
-            n = Int64(floor(totalTime / dt))
-
-            timesteps = repeat([dt], n)
+            timesteps = setup_uniform_timesteps(input, totalTime; split_first_step = false)
         end
 
     elseif protocol == "CCCV"
@@ -1259,15 +1148,7 @@ function setup_timesteps(
         discharge_time = DRate > 0 ? con.hour / DRate : 0.0
         totalTime = ncycles * 2.5 * (con.hour / CRate + discharge_time)
 
-        dt = simulation_settings["TimeStepDuration"]
-
-        if haskey(input.model_settings, "RampUp")
-            nr = simulation_settings["RampUpSteps"]
-            timesteps = compute_rampup_timesteps(totalTime, dt, nr)
-        else
-            n = Int64(floor(totalTime / dt))
-            timesteps = repeat([dt], n)
-        end
+        timesteps = setup_uniform_timesteps(input, totalTime; split_first_step = false)
 
     elseif protocol == "Function"
 
@@ -1282,6 +1163,10 @@ function setup_timesteps(
         series_times = Float64.(cycling_protocol["Times"])
         timesteps = diff(series_times)
         timesteps = timesteps[timesteps .> 0.0]
+
+    elseif protocol == "Experiment" || protocol == "Generic"
+
+        timesteps = setup_uniform_timesteps(input, cycling_protocol["TotalTime"])
 
     elseif protocol == "Rest"
 
@@ -1317,11 +1202,31 @@ function setup_timesteps(
 
     else
 
-        error("Protocol $protocol not recognized")
+        error("Control policy $protocol not recognized")
 
     end
 
     return timesteps
+
+end
+
+"""
+Time steps of size TimeStepDuration covering totalTime. When the model uses a current ramp up, the first time step is
+refined into RampUpSteps time steps so that the ramp up is resolved. Without ramp up, the time steps are uniform, or,
+with `split_first_step = true`, the first time step is split in two.
+"""
+function setup_uniform_timesteps(input, totalTime; split_first_step = true)
+
+    simulation_settings = input.simulation_settings
+    dt = simulation_settings["TimeStepDuration"]
+
+    if haskey(input.model_settings, "RampUp")
+        return compute_rampup_timesteps(totalTime, dt, Int(simulation_settings["RampUpSteps"]))
+    elseif split_first_step
+        return compute_rampup_timesteps(totalTime, dt, 1)
+    else
+        return repeat([dt], Int64(floor(totalTime / dt)))
+    end
 
 end
 
