@@ -260,7 +260,8 @@ end
     @test V[end] ≈ 2.399796168504992 atol = 1.0e-1
 
     @test c_pe[2, 23] ≈ 18084.221948561288 atol = 1.0e-1
-    @test c_pe[end, 23] ≈ 57595.21288855387 atol = 1.0e-1
+    # The experiment ends anywhere in the termination region of the voltage limit (see experiment_has_ended)
+    @test c_pe[end, 23] ≈ 57595.21288855387 rtol = 1.0e-4
 
 
     cell_parameters = load_cell_parameters(; from_default_set = "xu_2015")

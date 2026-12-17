@@ -265,3 +265,29 @@ end
     @test length(states) == length(dt)
     @test isapprox(sum(dt), output.time_series["Time"][end]; rtol = 1.0e-10)
 end
+
+@testset "Simulation that ends at a steep voltage limit" begin
+    # Near the end of the discharge the voltage drops by several mV/s, and the window that ends the experiment (see
+    # experiment_has_ended) lasts a fraction of a second. Halving the overshooting time steps
+    # ran out of time step cuts before landing in it, so that the last report step failed and the calibration refused
+    # the simulation. The time stepping aims at the window instead, see ControlLimitTimestepSelector.
+    cell_parameters = load_cell_parameters(; from_default_set = "xu_2015")
+    cycling_protocol = load_cycling_protocol(; from_default_set = "cc_discharge")
+    cycling_protocol["LowerVoltageLimit"] = 2.25
+    cycling_protocol["DRate"] = 0.5
+    output = solve(Simulation(LithiumIonBattery(), cell_parameters, cycling_protocol); info_level = -1)
+    result = output.jutul_output
+    @test BattMo.calibration_simulation_is_complete(result)
+    tolerance = BattMo.CC_VOLTAGE_TOLERANCE * 2.25
+    @test abs(output.time_series["Voltage"][end] - 2.25) <= tolerance
+
+    # The time is interpolated to where the voltage is past the limit by half the tolerance
+    termination = BattMo.VoltageTermination(2.25, "below", tolerance)
+    start = (step_count = 0, time = 10.0, voltage = 2.26, current = 1.0, state_of_charge = 0.1)
+    overshoot = (step_count = 0, time = 12.0, voltage = 2.24, current = 1.0, state_of_charge = 0.1)
+    dt = BattMo.interpolated_time_to_limit(termination, start, overshoot)
+    @test isapprox(start.voltage + dt * (overshoot.voltage - start.voltage) / 2.0, 2.25 - tolerance / 2; rtol = 1.0e-12)
+    # A termination that is not overshot does not limit the time step
+    @test BattMo.interpolated_time_to_limit(termination, start, start) == Inf
+    @test BattMo.interpolated_time_to_limit(BattMo.AnyTermination([termination, BattMo.TimeTermination(100.0, 1.0e-3)]), start, overshoot) == dt
+end

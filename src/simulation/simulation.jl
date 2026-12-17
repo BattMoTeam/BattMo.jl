@@ -797,6 +797,11 @@ function solver_configuration(
     # The time stepping lands on the breakpoints of the control steps, see time_stepping.jl
     push!(timesel, ControlStepTimestepSelector())
 
+    # The time stepping lands on the limit of the last control step, see time_stepping.jl. The post-ministep hook set
+    # up below records the states that overshoot it.
+    limit_selector = ControlLimitTimestepSelector()
+    push!(timesel, limit_selector)
+
     # The current ramp at the start of each control step is resolved with RampUpSteps time steps
     protocol = multimodel[:Control].system.protocol
     control_ramp_time = control_rampup_time(protocol)
@@ -905,6 +910,10 @@ function solver_configuration(
             # On a device backend, the Control model is evaluated on the host, see control_states
             state, _ = control_states(get_simulator_storage(sim), m)
             done = !last_step_is_overshot(m[:Control].system.protocol, state.Controller, state)
+            if !done
+                # The next time step is aimed at the limit, see ControlLimitTimestepSelector
+                record_overshoot!(limit_selector, state.Controller)
+            end
             # Jutul sets the success of the ministep before calling the hook. A rejected ministep must not count as
             # successful, otherwise its time step is counted without a matching state (see Jutul.expand_to_ministeps,
             # used by the adjoint).

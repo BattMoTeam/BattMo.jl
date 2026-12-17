@@ -1,12 +1,14 @@
 #######################################################################################################################
 # Time stepping
 #
-# Two time step selectors are defined here:
+# Three time step selectors are defined here:
 #	- ControlStepTimestepSelector makes the time stepping land exactly on the breakpoints of the control steps (see
 #	  next_breakpoint in control_steps.jl): the end of a step with a time termination, the end of a group of steps with
 #	  a duration and the time points of a current series.
 #	- ControlRampTimestepSelector resolves the ramp at the start of a control step (see ramped_target) with
 #	  small time steps.
+#	- ControlLimitTimestepSelector makes the time stepping land within the narrow window in which the last control
+#	  step ends (see experiment_has_ended), after a time step has overshot it.
 #
 # Jutul takes the minimum of the time steps proposed by the selectors and then clamps it to the allowed increase and
 # decrease of the time step. The limits are therefore also applied in `valid_timestep`, which is called after the
@@ -212,3 +214,133 @@ function time_to_first_breakpoint(protocol::ControlProtocol, index)
 
     return dt
 end
+
+
+"""
+	ControlLimitTimestepSelector()
+
+Time step selector that makes the time stepping land on the limit of the last control step. The experiment ends with
+the first converged state that has reached the limit (see experiment_has_ended), and a state past the termination
+region of the last step is rejected (see last_step_is_overshot). The states that end the experiment therefore lie in a
+narrow window around the limit, of the width of the tolerance of the termination. Near the end of a discharge the
+voltage drops steeply, and halving the rejected time steps, as Jutul does, may not land in this window before the
+number of time step cuts runs out.
+
+The post-ministep hook (see solver_configuration) records the rejected state with record_overshoot!. Between the last
+converged state and the rejected one, the termination quantities are interpolated linearly in time, and the time step
+is limited to the time at which they reach the limit plus half the tolerance (past the limit, within the termination
+region), both when the time step is cut and when the next time step is picked.
+"""
+mutable struct ControlLimitTimestepSelector <: Jutul.AbstractTimestepSelector
+    # Termination quantities of the last rejected state, see limit_quantities. `nothing` if there is none.
+    overshoot::Union{Nothing, NamedTuple}
+    maximum_timestep::Float64 # limit for the next time step, Inf if there is none
+end
+
+ControlLimitTimestepSelector() = ControlLimitTimestepSelector(nothing, Inf)
+
+"""
+Quantities of a controller that the terminations of the last control step are evaluated on, see limit_value.
+"""
+function limit_quantities(controller)
+    return (
+        step_count = controller.step_count,
+        time = value(controller.time),
+        voltage = value(controller.voltage),
+        current = value(controller.current),
+        state_of_charge = value(controller.state_of_charge),
+    )
+end
+
+"""
+	record_overshoot!(sel, controller)
+
+Record the state of `controller`, which is past the termination region of the last control step and has been rejected.
+"""
+function record_overshoot!(sel::ControlLimitTimestepSelector, controller)
+    sel.overshoot = limit_quantities(controller)
+    return sel
+end
+
+function Jutul.pick_first_timestep(sel::ControlLimitTimestepSelector, sim, config, dT, forces)
+    sel.overshoot = nothing
+    sel.maximum_timestep = Inf
+    return sel.maximum_timestep
+end
+
+function Jutul.pick_next_timestep(sel::ControlLimitTimestepSelector, sim, config, dt_prev, dT, forces, reports, current_reports, step_index, new_step)
+    sel.maximum_timestep = time_to_limit(sel, sim)
+    return sel.maximum_timestep
+end
+
+Jutul.valid_timestep(sel::ControlLimitTimestepSelector, dt) = min(dt, sel.maximum_timestep)
+
+function Jutul.pick_cut_timestep(sel::ControlLimitTimestepSelector, sim, config, dt, dT, forces, reports, cut_count)
+    # Jutul takes the smallest of the time steps proposed by the selectors. The other selectors halve the time step,
+    # and stop the simulation when the time step cuts have run out.
+    return time_to_limit(sel, sim)
+end
+
+"""
+Time from the last converged state to the time at which the termination of the last control step is expected to be
+past its limit by half its tolerance, see ControlLimitTimestepSelector. Inf if no rejected state of the
+same control step is recorded after the last converged state.
+"""
+function time_to_limit(sel::ControlLimitTimestepSelector, sim)
+    overshoot = sel.overshoot
+    if isnothing(overshoot)
+        return Inf
+    end
+    model = get_simulator_model(sim)
+    protocol = model[:Control].system.protocol
+    _, state0 = control_states(get_simulator_storage(sim), model)
+    controller0 = state0[:Controller]
+    start = limit_quantities(controller0)
+    if overshoot.step_count != start.step_count || !is_last_control_step(protocol, controller0) || overshoot.time <= start.time
+        return Inf
+    end
+    return interpolated_time_to_limit(controller0.step.termination, start, overshoot)
+end
+
+"""
+	interpolated_time_to_limit(termination, start, overshoot)
+
+Time after `start` at which the quantity of `termination`, interpolated linearly between the converged state `start`
+and the rejected state `overshoot` (see limit_quantities), is past the limit by half the tolerance: within the
+termination region, and past the limit itself. Inf for a termination that is not overshot.
+"""
+function interpolated_time_to_limit(T::Union{VoltageTermination, CurrentTermination, StateOfChargeTermination}, start, overshoot)
+
+    comparison = T.comparison
+    v0 = limit_value(T, start)
+    v1 = limit_value(T, overshoot)
+    if comparison == "absolute value above" || comparison == "absolute value below"
+        v0, v1 = abs(v0), abs(v1)
+    end
+    target = limit_target(T)
+    if comparison == "above" || comparison == "absolute value above"
+        aim = target + T.tolerance / 2
+        crosses = v0 < aim < v1
+    else
+        aim = target - T.tolerance / 2
+        crosses = v0 > aim > v1
+    end
+    if !crosses
+        return Inf
+    end
+    return (overshoot.time - start.time) * (v0 - aim) / (v0 - v1)
+end
+
+function interpolated_time_to_limit(T::AnyTermination, start, overshoot)
+    return minimum((interpolated_time_to_limit(condition, start, overshoot) for condition in T.conditions); init = Inf)
+end
+
+interpolated_time_to_limit(T::AbstractTerminationCriterion, start, overshoot) = Inf
+
+limit_value(::VoltageTermination, q) = q.voltage
+limit_value(::CurrentTermination, q) = q.current
+limit_value(::StateOfChargeTermination, q) = q.state_of_charge
+
+limit_target(T::VoltageTermination) = T.end_voltage
+limit_target(T::CurrentTermination) = T.end_current
+limit_target(T::StateOfChargeTermination) = T.end_state_of_charge
