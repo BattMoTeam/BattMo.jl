@@ -30,11 +30,11 @@ constant_current_controller(target, time, target_is_voltage) = test_controller(c
     currents = [10.0, -3.0, 2.0]
     states = [
         Dict(
-            :Control => Dict(
-                :Controller => series_controller(current, time, false),
-                :Current => [current],
-            ),
-        ) for (time, current) in zip(times, currents)
+                :Control => Dict(
+                    :Controller => series_controller(current, time, false),
+                    :Current => [current],
+                ),
+            ) for (time, current) in zip(times, currents)
     ]
     hour = Jutul.si_unit("hour")
     expected_cumulative = [0.0, 6.0, 12.0] ./ hour

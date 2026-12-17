@@ -65,11 +65,11 @@ end
         protocol = BattMo.ControlProtocol([step], 0.5; capacity = 1.0)
         states = [
             Dict(
-                :Control => Dict(
-                    :Controller => metrics_test_controller(protocol; time),
-                    :Current => [current], :ElectricPotential => [3.0],
-                ),
-            ) for (time, current) in zip(times, currents)
+                    :Control => Dict(
+                        :Controller => metrics_test_controller(protocol; time),
+                        :Current => [current], :ElectricPotential => [3.0],
+                    ),
+                ) for (time, current) in zip(times, currents)
         ]
         output = (; states)
         all_metrics = get_output_metrics(output)
@@ -107,11 +107,11 @@ end
     cycles = [1, 1, 1, 1, 2]
     states = [
         Dict(
-            :Control => Dict(
-                :Controller => metrics_test_controller(protocol; time, cycle_count = cycle),
-                :Current => [current], :ElectricPotential => [3.0],
-            ),
-        ) for (time, current, cycle) in zip(times, currents, cycles)
+                :Control => Dict(
+                    :Controller => metrics_test_controller(protocol; time, cycle_count = cycle),
+                    :Current => [current], :ElectricPotential => [3.0],
+                ),
+            ) for (time, current, cycle) in zip(times, currents, cycles)
     ]
     output = (; states)
     hour = Jutul.si_unit("hour")
