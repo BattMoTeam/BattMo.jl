@@ -44,4 +44,19 @@ end
         ; from_model_template = model_setup, empty = true
     )
     @test empty_simulation_settings["TimeStepDuration"] == 0
+
+    # Function-type parameters are only included when the model requires them
+    empty_cell_parameters = load_cell_parameters(; from_model_template = model_setup)
+    for electrode in ("NegativeElectrode", "PositiveElectrode")
+        am = empty_cell_parameters[electrode]["ActiveMaterial"]
+        @test haskey(am, "OpenCircuitPotential")
+        for key in (
+                "OpenCircuitPotentialLithiation", "OpenCircuitPotentialDelithiation",
+                "HysteresisDecayRateLithiation", "HysteresisDecayRateDelithiation", "EntropyChange",
+            )
+            @test !haskey(am, key)
+        end
+    end
+    @test haskey(empty_cell_parameters["Electrolyte"], "IonicConductivity")
+    @test haskey(empty_cell_parameters["Electrolyte"], "DiffusionCoefficient")
 end
