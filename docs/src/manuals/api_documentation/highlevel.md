@@ -76,3 +76,18 @@ solve(vc::AbstractCalibration; kwarg...)
 free_calibration_parameter!
 print_calibration_overview
 ```
+
+## Parameter identifiability
+
+```@docs
+evaluate_calibration_hessian
+identifiability_report
+print_identifiability_report
+plot_hessian_eigenvectors
+evaluate_output_sensitivities
+plot_output_sensitivities
+compare_hessians
+bfgs_hessian
+check_calibration_gradient
+finite_difference_hessian
+```
