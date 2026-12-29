@@ -119,6 +119,23 @@ end
     rest = findall(iszero, currents)
     @test all(==(truth.negative.h[first(rest)]), truth.negative.h[rest])
 
+    # Samples that are not fitted leave the objective, with the intervals to their neighbours, but not the series.
+    moving = .!iszero.(currents)
+    masked = EquilibriumCalibration(
+        t, copy(data.v), currents, hysteresis_parameters;
+        initial_hysteresis = (negative = -1.0, positive = 1.0), fit_resistance = true, fitted_samples = moving,
+    )
+    @test equilibrium_states(masked, x_true).voltage == equilibrium_states(data, x_true).voltage
+    @test BattMo.equilibrium_calibration_objective(masked, x_true) ≈ 0 atol = 1.0e-20
+    masked.v[.!moving] .+= 0.1
+    @test BattMo.equilibrium_calibration_objective(masked, x_true) ≈ 0 atol = 1.0e-20
+    masked.v .= equilibrium_states(masked, x_true).voltage .+ 0.01
+    @test BattMo.equilibrium_calibration_rmse(masked, x_true) ≈ 0.01
+    masked.fitted_samples .= true
+    @test BattMo.equilibrium_calibration_rmse(masked, x_true) ≈ BattMo.rmse(t, masked.v, t, equilibrium_states(masked, x_true).voltage)
+    @test_throws ArgumentError EquilibriumCalibration(t, data.v, currents, hysteresis_parameters; fitted_samples = [true])
+    @test_throws ArgumentError EquilibriumCalibration(t, data.v, currents, hysteresis_parameters; fitted_samples = isodd.(eachindex(t)))
+
     # From a perturbed start, the fit recovers the parameters of the synthetic data.
     data.X0 .= [0.8, 0.98 * x_true[2], 0.4, 1.02 * x_true[4], 0.0]
     x = solve(data; max_it = 200, grad_tol = 1.0e-12, obj_change_tol = 1.0e-16, print = 0)

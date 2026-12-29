@@ -61,6 +61,8 @@ mutable struct EquilibriumCalibration <: AbstractCalibration
     initial_hysteresis::NamedTuple
     "Whether the calibration vector ends with a series resistance [Ohm]."
     fit_resistance::Bool
+    "Whether each sample counts in the objective."
+    fitted_samples::Vector{Bool}
 end
 
 function EquilibriumCalibration(
@@ -132,6 +134,7 @@ function EquilibriumCalibration(
         (negative = nothing, positive = nothing),
         (negative = 0.0, positive = 0.0),
         false,
+        fill(true, length(t_sorted)),
     )
 end
 
@@ -140,7 +143,8 @@ end
         initial_hysteresis = (negative = 0.0, positive = 0.0), fit_resistance = false,
         resistance_bounds = (0.0, 0.1 / maximum(abs, current)),
         temperature = equilibrium_reference_temperature(cell_parameters), np_ratio = 1.1,
-        stoichiometry_bounds = (0.0, 1.0), concentration_factors = (0.1, 10.0))
+        stoichiometry_bounds = (0.0, 1.0), concentration_factors = (0.1, 10.0),
+        fitted_samples = fill(true, length(t)))
 
 Set up equilibrium calibration against a low-rate time series: strictly increasing sample times
 `t` [s], cell voltages `v` [V], and the applied signed current at each sample `current` [A],
@@ -150,8 +154,11 @@ stoichiometries follow the net charge passed since the first sample. A current s
 samples is integrated as a linear ramp, which misplaces up to half the step times the sample
 interval of charge.
 
-The objective is the time integral of the squared voltage error over all samples; pass only the
-part of a measurement that is to be fitted.
+The objective is the time integral of the squared voltage error over the intervals between two
+consecutive samples that are both marked in `fitted_samples`, by default all of them. Samples
+that are not marked still carry the charge and the hysteresis state on to the next ones. Leave
+out rests this way: the equilibrium voltage is constant without current, so it cannot follow the
+relaxation of the cell.
 
 The calibration vector is `[theta_ne, cmax_ne, theta_pe, cmax_pe]`, with the stoichiometry of each
 electrode at the first sample; with `fit_resistance = true`, a series resistance `R` [Ohm]
@@ -178,6 +185,7 @@ function EquilibriumCalibration(
         np_ratio = 1.1,
         stoichiometry_bounds = (0.0, 1.0),
         concentration_factors = (0.1, 10.0),
+        fitted_samples = fill(true, length(t)),
     )
     n = length(t)
     if length(v) != n || length(current) != n
@@ -185,6 +193,12 @@ function EquilibriumCalibration(
     end
     if n < 2
         throw(ArgumentError("At least two calibration points are required."))
+    end
+    if length(fitted_samples) != n
+        throw(ArgumentError("fitted_samples must have one entry per sample."))
+    end
+    if !any(i -> fitted_samples[i] && fitted_samples[i + 1], 1:(n - 1))
+        throw(ArgumentError("At least two consecutive samples must be fitted."))
     end
     if !(all(isfinite, t) && all(isfinite, v) && all(isfinite, current))
         throw(ArgumentError("Time, voltage, and current data must be finite."))
@@ -248,6 +262,7 @@ function EquilibriumCalibration(
         electrodes.hysteresis,
         (negative = Float64(initial_hysteresis.negative), positive = Float64(initial_hysteresis.positive)),
         fit_resistance,
+        collect(Bool, fitted_samples),
     )
 end
 
@@ -423,8 +438,23 @@ end
 
 """Time integral of the squared voltage error of calibration vector `x` over the samples of `eqc`."""
 function equilibrium_calibration_objective(eqc::EquilibriumCalibration, x)
-    e = equilibrium_states(eqc, x).voltage .- eqc.v
-    return trapz(eqc.t, abs2.(e))
+    squared_error = abs2.(equilibrium_states(eqc, x).voltage .- eqc.v)
+    if all(eqc.fitted_samples)
+        return trapz(eqc.t, squared_error)
+    end
+    return sum(
+        (eqc.t[i + 1] - eqc.t[i]) * (squared_error[i] + squared_error[i + 1]) / 2
+            for i in fitted_intervals(eqc)
+    )
+end
+
+"""First samples of the intervals of `eqc` that count in the objective: those between two fitted samples."""
+fitted_intervals(eqc::EquilibriumCalibration) = [i for i in 1:(length(eqc.t) - 1) if eqc.fitted_samples[i] && eqc.fitted_samples[i + 1]]
+
+"""Root mean square voltage error [V] of calibration vector `x` over the time that counts in the objective."""
+function equilibrium_calibration_rmse(eqc::EquilibriumCalibration, x)
+    duration = sum(eqc.t[i + 1] - eqc.t[i] for i in fitted_intervals(eqc))
+    return sqrt(equilibrium_calibration_objective(eqc, x) / duration)
 end
 
 function equilibrium_calibration_objective_and_gradient(eqc::EquilibriumCalibration, x)
@@ -570,7 +600,7 @@ function solve_equilibrium_calibration(
     eqc.Xopt = copy(x)
     eqc.history = history
     milli = Jutul.si_unit("milli")
-    voltage_rmse = rmse(eqc.t, eqc.v, eqc.t, equilibrium_states(eqc, x).voltage)
+    voltage_rmse = equilibrium_calibration_rmse(eqc, x)
     jutul_message("Calibration", "Equilibrium calibration finished with objective $value and RMSE $(voltage_rmse / milli) mV.", color = :green)
     return x
 end
